@@ -29,6 +29,7 @@ public sealed class PlatformServices
     public IAppLauncher? Apps { get; init; }
     public ISystemControl? System { get; init; }
     public IUiAutomation? Uia { get; init; }
+    public IBackgroundInput? Background { get; init; }
     public IUserActivityMonitor? UserActivity { get; init; }
     public IClipboard? Clipboard { get; init; }
     public IAgentCursor? Cursor { get; init; }
@@ -104,7 +105,7 @@ public sealed class GrubyHost : IAsyncDisposable
         Desktop = new DesktopContext
         {
             Screen = platform.Screen, Input = platform.Input, Windows = platform.Windows, Apps = platform.Apps,
-            System = platform.System, Uia = platform.Uia, Clipboard = platform.Clipboard, Cursor = platform.Cursor, Lease = Lease, Settings = () => Settings.Current, Ledger = Ledger,
+            System = platform.System, Uia = platform.Uia, Background = platform.Background, Clipboard = platform.Clipboard, Cursor = platform.Cursor, Lease = Lease, Settings = () => Settings.Current, Ledger = Ledger,
         };
         Tools.RegisterAll(FileTools.Create(guard, Backups, () => paths.DefaultWorkspace));
         Tools.Register(TerminalTool.Create(() => paths.DefaultWorkspace, () => Settings.Current.AllowTerminal));

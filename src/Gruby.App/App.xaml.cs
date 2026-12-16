@@ -75,6 +75,7 @@ public partial class App : System.Windows.Application
             Uia = new UiaAutomation(input),
             UserActivity = _activity,
             Clipboard = new StaClipboard(),
+            Background = new BackgroundInput(),
             Cursor = new GhostCursor(Dispatcher),
             EmbeddedApiKey = EmbeddedKey.Get,
         });

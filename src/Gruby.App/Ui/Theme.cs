@@ -24,13 +24,13 @@ public static class Theme
         void Set(string key, string hex) => r[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
         if (dark)
         {
-            Set("Bg", "#16131F"); Set("Panel", "#211D2E"); Set("PanelAlt", "#2A2539"); Set("Fg", "#F1EEF8");
-            Set("Muted", "#A49DB8"); Set("Accent", "#8B7CFF"); Set("Line", "#3A3450");
+            Set("Bg", "#0E0B16"); Set("Panel", "#17121F"); Set("PanelAlt", "#221B2E"); Set("Card", "#1B1526"); Set("Fg", "#F4F0FF");
+            Set("Muted", "#9C93B5"); Set("Accent", "#8B6CFF"); Set("AccentSoft", "#2E2350"); Set("Line", "#2C2440");
         }
         else
         {
-            Set("Bg", "#F6F4FB"); Set("Panel", "#FFFFFF"); Set("PanelAlt", "#EEEAF7"); Set("Fg", "#1D1830");
-            Set("Muted", "#625A78"); Set("Accent", "#6B5BEF"); Set("Line", "#D9D3E8");
+            Set("Bg", "#F5F2FC"); Set("Panel", "#FFFFFF"); Set("PanelAlt", "#EEE9F8"); Set("Card", "#FFFFFF"); Set("Fg", "#1B1530");
+            Set("Muted", "#655C7E"); Set("Accent", "#6E54F0"); Set("AccentSoft", "#E6DEFF"); Set("Line", "#DDD5EE");
         }
     }
 

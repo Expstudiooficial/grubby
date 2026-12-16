@@ -105,6 +105,8 @@ public sealed class GrubySettings
     public bool AllowDesktopControl { get; set; } = true;
     /// <summary>Gruby uses its own animated pointer and gives the real mouse straight back after each action.</summary>
     public bool GhostCursor { get; set; } = true;
+    /// <summary>Let Gruby work without taking over your mouse: accessibility + window messages first, a quick real click only as a fallback.</summary>
+    public bool BackgroundControl { get; set; } = true;
     public bool AllowNetworkFetch { get; set; } = true;
     public List<string> BlockedApplications { get; set; } = new();
 

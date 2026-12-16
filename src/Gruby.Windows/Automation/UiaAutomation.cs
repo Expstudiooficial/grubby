@@ -94,10 +94,7 @@ public sealed class UiaAutomation : IUiAutomation
                 if (p.Current.ExpandCollapseState == ExpandCollapseState.Expanded) p.Collapse(); else p.Expand();
                 return (true, "expanded/collapsed");
             }
-            var r = el.Current.BoundingRectangle;
-            if (r.IsEmpty) return (false, "Element has no clickable area.");
-            _input.Click((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2), MouseButton.Left, 1);
-            return (true, "clicked at element center");
+            return (false, "That element can't be pressed through accessibility.");
         }
         catch (ElementNotAvailableException) { return (false, "The element no longer exists; inspect again."); }
         catch (Exception ex) { return (false, ex.Message); }
@@ -114,10 +111,117 @@ public sealed class UiaAutomation : IUiAutomation
                 ((ValuePattern)vp).SetValue(value);
                 return (true, "value set");
             }
-            el.SetFocus();
-            _input.PressKeys("ctrl+a");
-            _input.TypeText(value);
-            return (true, "typed into element");
+            return (false, "That field doesn't accept text through accessibility.");
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    // ------------------------------------------------------------------ point actions (work behind other windows)
+
+    private static readonly ControlType[] Pressable =
+    {
+        ControlType.Button, ControlType.Hyperlink, ControlType.MenuItem, ControlType.TabItem, ControlType.ListItem, ControlType.CheckBox,
+        ControlType.RadioButton, ControlType.TreeItem, ControlType.SplitButton, ControlType.DataItem,
+    };
+
+    /// <summary>Smallest element of <paramref name="window"/> containing the point. Uses FromPoint when the window is
+    /// actually on top there, otherwise a bounded walk of the window's own tree (it may be covered by the user's windows).</summary>
+    private static AutomationElement? ElementAt(long window, int x, int y)
+    {
+        var root = AutomationElement.FromHandle(new IntPtr(window));
+        var pt = new System.Windows.Point(x, y);
+        try
+        {
+            var hit = AutomationElement.FromPoint(pt);
+            if (hit is not null && BelongsTo(hit, window)) return hit;
+        }
+        catch { }
+        AutomationElement? best = null;
+        double bestArea = double.MaxValue;
+        var walker = TreeWalker.ControlViewWalker;
+        var queue = new Queue<(AutomationElement el, int depth)>();
+        queue.Enqueue((root, 0));
+        int visited = 0;
+        while (queue.Count > 0 && visited++ < 1500)
+        {
+            var (el, depth) = queue.Dequeue();
+            System.Windows.Rect r;
+            try { r = el.Current.BoundingRectangle; } catch { continue; }
+            if (r.IsEmpty || !r.Contains(pt)) continue;
+            double area = r.Width * r.Height;
+            if (area < bestArea) { best = el; bestArea = area; }
+            if (depth >= 25) continue;
+            try
+            {
+                for (var c = walker.GetFirstChild(el); c is not null; c = walker.GetNextSibling(c)) queue.Enqueue((c, depth + 1));
+            }
+            catch { }
+        }
+        return best;
+    }
+
+    private static bool BelongsTo(AutomationElement el, long window)
+    {
+        var walker = TreeWalker.ControlViewWalker;
+        try
+        {
+            for (var e = el; e is not null && e != AutomationElement.RootElement; e = walker.GetParent(e))
+                if (e.Current.NativeWindowHandle == window) return true;
+        }
+        catch { }
+        return false;
+    }
+
+    public (bool ok, string message) InvokeAt(long window, int x, int y)
+    {
+        try
+        {
+            var el = ElementAt(window, x, y);
+            var walker = TreeWalker.ControlViewWalker;
+            var winRect = AutomationElement.FromHandle(new IntPtr(window)).Current.BoundingRectangle;
+            for (int i = 0; el is not null && i < 4; i++, el = walker.GetParent(el))
+            {
+                var info = el.Current;
+                // Only press real controls, never a whole pane/document (that would be a guess, not a click).
+                if (!Pressable.Contains(info.ControlType) || !info.IsEnabled) continue;
+                var r = info.BoundingRectangle;
+                if (r.Width * r.Height > 0.25 * winRect.Width * winRect.Height) break;
+                if (el.TryGetCurrentPattern(InvokePattern.Pattern, out var ip)) { ((InvokePattern)ip).Invoke(); return (true, "pressed " + info.Name); }
+                if (el.TryGetCurrentPattern(TogglePattern.Pattern, out var tp)) { ((TogglePattern)tp).Toggle(); return (true, "toggled " + info.Name); }
+                if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var sp)) { ((SelectionItemPattern)sp).Select(); return (true, "selected " + info.Name); }
+                if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var ep))
+                {
+                    var p = (ExpandCollapsePattern)ep;
+                    if (p.Current.ExpandCollapseState == ExpandCollapseState.Expanded) p.Collapse(); else p.Expand();
+                    return (true, "expanded/collapsed " + info.Name);
+                }
+            }
+            return (false, "nothing pressable there");
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) ScrollAt(long window, int x, int y, int notches, bool horizontal)
+    {
+        try
+        {
+            var walker = TreeWalker.ControlViewWalker;
+            for (var el = ElementAt(window, x, y); el is not null; el = walker.GetParent(el))
+            {
+                if (!el.TryGetCurrentPattern(ScrollPattern.Pattern, out var obj)) continue;
+                var sp = (ScrollPattern)obj;
+                var cur = sp.Current;
+                bool can = horizontal ? cur.HorizontallyScrollable : cur.VerticallyScrollable;
+                if (!can) continue;
+                // One wheel notch ≈ 12% of the visible area (3 notches ≈ "a bit", 8-10 ≈ a page).
+                double view = horizontal ? cur.HorizontalViewSize : cur.VerticalViewSize;
+                double pos = horizontal ? cur.HorizontalScrollPercent : cur.VerticalScrollPercent;
+                if (pos < 0) continue;
+                double next = Math.Clamp(pos + notches * Math.Max(1, view) * 0.12, 0, 100);
+                if (horizontal) sp.SetScrollPercent(next, ScrollPattern.NoScroll); else sp.SetScrollPercent(ScrollPattern.NoScroll, next);
+                return (true, $"scrolled to {next:0}%");
+            }
+            return (false, "nothing scrollable there");
         }
         catch (Exception ex) { return (false, ex.Message); }
     }

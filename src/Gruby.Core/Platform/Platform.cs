@@ -33,6 +33,27 @@ public interface IScreenCapture
     byte[] Thumbnail(ScreenRect rect, int width, int height);
     /// <summary>OCR of a rectangle, if the platform offers it. Returns null when OCR is unavailable.</summary>
     Task<string?> RecognizeTextAsync(ScreenRect rect, CancellationToken ct);
+    /// <summary>Capture one window's own pixels, even when other windows cover it (so Gruby can work behind yours).</summary>
+    CapturedImage CaptureWindow(long handle, int maxWidth, int jpegQuality) =>
+        Capture(CaptureTarget.ActiveWindow, 0, null, maxWidth, jpegQuality, Array.Empty<ScreenRect>());
+    /// <summary>Change-detection thumbnail of one window's own pixels (works when covered).</summary>
+    byte[] WindowThumbnail(long handle, ScreenRect bounds, int width, int height) => Thumbnail(bounds, width, height);
+}
+
+/// <summary>
+/// Input that goes straight into one window (accessibility-free fallback): posted mouse/keyboard messages.
+/// Never moves the user's pointer or changes which window they're typing in. Some apps ignore it.
+/// </summary>
+public interface IBackgroundInput
+{
+    bool Click(long window, int x, int y, MouseButton button, int count);
+    bool Scroll(long window, int x, int y, int notches, bool horizontal);
+    /// <summary>Type into the focused control of <paramref name="window"/> (its own keyboard focus, not the user's).</summary>
+    bool TypeText(long window, string text);
+    /// <summary>Single named key (enter, tab, esc, backspace, delete, arrows, home/end, pageup/pagedown, space, f1-f12). No chords.</summary>
+    bool PressKey(long window, string key);
+    /// <summary>Time since the user last touched mouse or keyboard.</summary>
+    TimeSpan UserIdleTime();
 }
 
 public enum MouseButton { Left, Right, Middle }
@@ -112,6 +133,10 @@ public interface IUiAutomation
     /// <summary>Invoke (or click) an element from the last snapshot.</summary>
     (bool ok, string message) Invoke(int elementId);
     (bool ok, string message) SetValue(int elementId, string value);
+    /// <summary>Press the actionable element at a screen point inside <paramref name="window"/> (works behind other windows).</summary>
+    (bool ok, string message) InvokeAt(long window, int x, int y) => (false, "unsupported");
+    /// <summary>Scroll the scrollable area at a screen point inside <paramref name="window"/>; notches &gt; 0 = down/right.</summary>
+    (bool ok, string message) ScrollAt(long window, int x, int y, int notches, bool horizontal) => (false, "unsupported");
 }
 
 public interface ISecretStore

@@ -42,7 +42,13 @@ public partial class DashboardWindow : Window
             LogList.Items.Add($"{e.Time:HH:mm:ss} {e.Level,-5} [{e.Category}] {e.Message}");
             while (LogList.Items.Count > 500) LogList.Items.RemoveAt(0);
         });
-        Tabs.SelectionChanged += (_, e) => { if (e.Source == Tabs) RefreshSelected(); };
+        Tabs.SelectionChanged += (_, e) => { if (e.Source == Tabs) { SyncNav(); RefreshSelected(); } };
+        StateChanged += (_, _) =>
+        {
+            // WindowChrome lets a maximized window spill past the screen edge; pad it back in.
+            Root.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
+            MaxButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
+        };
         _refresh.Tick += (_, _) => { UpdateHeader(); if (UsageTab.IsSelected) LoadUsage(); };
         _refresh.Start();
         Loaded += (_, _) => { LoadChats(); BuildSettings(); UpdateHeader(); };
@@ -50,6 +56,57 @@ public partial class DashboardWindow : Window
     }
 
     private void Ui(Action a) { if (Dispatcher.CheckAccess()) a(); else Dispatcher.BeginInvoke(a); }
+
+    // ================================================================ chrome & navigation
+
+    private void Min_Click(object s, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void Max_Click(object s, RoutedEventArgs e) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    private void Close_Click(object s, RoutedEventArgs e) => Close();
+
+    private (RadioButton Nav, TabItem Tab)[] Pages => new[]
+    {
+        (NavChat, ChatTab), (NavTasks, TasksTab), (NavMemory, MemoryTab), (NavUsage, UsageTab), (NavActivity, ActivityTab), (NavSettings, SettingsTab),
+    };
+
+    private void Nav_Checked(object s, RoutedEventArgs e)
+    {
+        if (Tabs is null) return; // fires during InitializeComponent
+        foreach (var (nav, tab) in Pages) if (ReferenceEquals(nav, s)) tab.IsSelected = true;
+    }
+
+    private void SyncNav()
+    {
+        foreach (var (nav, tab) in Pages)
+            if (tab.IsSelected)
+            {
+                if (nav.IsChecked != true) nav.IsChecked = true;
+                HeaderTitle.Text = (string)tab.Header;
+            }
+    }
+
+    private System.Windows.Media.Animation.Storyboard? _pulse;
+
+    private void SetStatus(Brush color, bool pulse)
+    {
+        StatusDot.Fill = color; StatusPulse.Fill = color;
+        if (pulse == (_pulse is not null)) return;
+        if (!pulse) { _pulse!.Stop(); _pulse = null; StatusPulse.Opacity = 0.35; StatusPulseScale.ScaleX = StatusPulseScale.ScaleY = 1; return; }
+        if (_host.Settings.Current.ReducedMotion) return;
+        var sb = new System.Windows.Media.Animation.Storyboard { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever };
+        void Add(DependencyObject target, string path, double from, double to)
+        {
+            var a = new System.Windows.Media.Animation.DoubleAnimation(from, to, TimeSpan.FromSeconds(1.4))
+            { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } };
+            System.Windows.Media.Animation.Storyboard.SetTarget(a, target);
+            System.Windows.Media.Animation.Storyboard.SetTargetProperty(a, new PropertyPath(path));
+            sb.Children.Add(a);
+        }
+        Add(StatusPulse, "Opacity", 0.6, 0);
+        Add(StatusPulse, "(UIElement.RenderTransform).(ScaleTransform.ScaleX)", 0.6, 2.2);
+        Add(StatusPulse, "(UIElement.RenderTransform).(ScaleTransform.ScaleY)", 0.6, 2.2);
+        sb.Begin(this, true);
+        _pulse = sb;
+    }
 
     public void ShowTab(string? which)
     {
@@ -73,9 +130,31 @@ public partial class DashboardWindow : Window
     {
         var (key, src) = _host.GetApiKeyWithSource();
         var b = _host.Brain;
-        HeaderStatus.Text = $"{(b.IsActive ? "In a conversation" : b.MicMuted ? "Microphone muted" : "Listening for “Hey Gruby” (nothing is sent until then)")}" +
-                            $" · {(key is null ? "no API key" : "key: " + src)} · live {_host.ResolvedLiveModel ?? _host.Settings.Current.LiveModel}, worker {_host.ResolveWorkerModel()}";
-        TalkButton.Content = b.IsActive ? "End conversation" : "Talk to Gruby";
+        HeaderStatus.Text = $"{(key is null ? "no API key yet" : "key: " + src)} · live {_host.ResolvedLiveModel ?? _host.Settings.Current.LiveModel} · worker {_host.ResolveWorkerModel()}";
+        var running = _host.Tasks.Active().Count;
+        if (key is null)
+        {
+            StatusText.Text = "Needs an API key"; StatusSub.Text = "Settings → Gemini API key";
+            SetStatus((Brush)FindResource("Warn"), false);
+        }
+        else if (b.IsActive)
+        {
+            StatusText.Text = "In a conversation";
+            StatusSub.Text = running > 0 ? $"{running} background task{(running == 1 ? "" : "s")} running" : "say “Gruby, stop listening” to end";
+            SetStatus((Brush)FindResource("Accent"), true);
+        }
+        else if (b.MicMuted)
+        {
+            StatusText.Text = "Microphone muted"; StatusSub.Text = "unmute from the tray icon";
+            SetStatus((Brush)FindResource("Muted"), false);
+        }
+        else
+        {
+            StatusText.Text = "Listening for “Hey Gruby”";
+            StatusSub.Text = running > 0 ? $"{running} background task{(running == 1 ? "" : "s")} running" : "nothing is sent until then";
+            SetStatus((Brush)FindResource("Ok"), running > 0);
+        }
+        TalkLabel.Text = b.IsActive ? "End conversation" : "Talk to Gruby";
     }
 
     private void Talk_Click(object s, RoutedEventArgs e)
@@ -88,7 +167,7 @@ public partial class DashboardWindow : Window
     // ================================================================ chat
 
     private sealed record ChatItem(string Id, string Display);
-    private sealed record ChatBubble(string Meta, string Text, Brush Bubble, HorizontalAlignment Align);
+    private sealed record ChatBubble(string Meta, string Text, Brush Bubble, Brush Outline, Brush TextBrush, HorizontalAlignment Align, Visibility AvatarVis);
 
     private void LoadChats()
     {
@@ -114,12 +193,14 @@ public partial class DashboardWindow : Window
             ? "One ongoing conversation: every “Hey Gruby” continues right here."
             : "A new chat starts each time you wake Gruby (change in Settings → Conversation).";
         ChatSummary.Text = string.IsNullOrWhiteSpace(chat?.Summary) ? "(nothing summarized yet)" : chat!.Summary;
-        var user = (Brush)FindResource("PanelAlt");
-        var gruby = new SolidColorBrush(Color.FromArgb(0x40, 0x8B, 0x7C, 0xFF));
+        var userBg = (Brush)FindResource("AccentGradient");
+        var grubyBg = (Brush)FindResource("Card");
+        var line = (Brush)FindResource("Line");
+        var fg = (Brush)FindResource("Fg");
         var lines = _host.Memory.LastLines(id, 400);
-        ChatList.ItemsSource = lines.Select(l => new ChatBubble(
-            $"{(l.Role == "user" ? "You" : "Gruby")} · {l.Time.LocalDateTime:ddd d MMM HH:mm}", l.Text,
-            l.Role == "user" ? user : gruby, l.Role == "user" ? HorizontalAlignment.Right : HorizontalAlignment.Left)).ToList();
+        ChatList.ItemsSource = lines.Select(l => l.Role == "user"
+            ? new ChatBubble($"You · {l.Time.LocalDateTime:ddd d MMM HH:mm}", l.Text, userBg, Brushes.Transparent, Brushes.White, HorizontalAlignment.Right, Visibility.Collapsed)
+            : new ChatBubble($"Gruby · {l.Time.LocalDateTime:ddd d MMM HH:mm}", l.Text, grubyBg, line, fg, HorizontalAlignment.Left, Visibility.Visible)).ToList();
         if (ChatList.Items.Count > 0) ChatList.ScrollIntoView(ChatList.Items[^1]);
     }
 
@@ -313,11 +394,11 @@ public partial class DashboardWindow : Window
     {
         _edit = _host.Settings.Current.Clone();
         _apply.Clear();
-        var p = SettingsPanel;
+        Panel p = SettingsPanel;
         p.Children.Clear();
         var e = _edit;
 
-        Header(p, "Gemini API key");
+        p = Section("Gemini API key");
         var (_, src) = _host.GetApiKeyWithSource();
         Hint(p, src switch
         {
@@ -344,7 +425,7 @@ public partial class DashboardWindow : Window
         };
         clear.Click += (_, _) => { _host.SetUserApiKey(null); SettingsStatus.Text = "Your key was removed."; BuildSettings(); };
 
-        Header(p, "Voice & personality");
+        p = Section("Voice & personality");
         Hint(p, "Gruby's personality is fixed; these tune how it comes across.");
         Combo(p, "Voice", new[] { "Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus",
             "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux",
@@ -354,7 +435,7 @@ public partial class DashboardWindow : Window
         Text(p, "Your name (optional)", e.UserName ?? "", v => e.UserName = v.Length == 0 ? null : v);
         Text(p, "Language code (blank = follow you)", e.LanguageCode ?? "", v => e.LanguageCode = v.Length == 0 ? null : v);
 
-        Header(p, "Conversation");
+        p = Section("Conversation");
         Combo(p, "Chats", new[] { "One ongoing chat (recommended)", "New chat each time" }, e.ChatMode == ChatMode.OneChat ? "One ongoing chat (recommended)" : "New chat each time",
             v => e.ChatMode = v.StartsWith("One") ? ChatMode.OneChat : ChatMode.NewChatEachTime);
         Check(p, "After “Hey Gruby”, keep listening until I say “Gruby, stop listening” (or press Stop)", e.StayListening, v => e.StayListening = v);
@@ -365,7 +446,7 @@ public partial class DashboardWindow : Window
         Check(p, "Speak up when a background task finishes", e.AnnounceTaskCompletion, v => e.AnnounceTaskCompletion = v);
         Check(p, "Keep a running summary of the chat (one small Flash-Lite call per conversation)", e.SummarizeSessions, v => e.SummarizeSessions = v);
 
-        Header(p, "Wake word & audio");
+        p = Section("Wake word & audio");
         Check(p, "Listen for “Hey Gruby” (recognized on this PC; no audio leaves it before activation)", e.WakeWordEnabled, v => e.WakeWordEnabled = v);
         var engine = App.WakeEngine;
         Hint(p, engine?.IsAvailable == true
@@ -390,31 +471,32 @@ public partial class DashboardWindow : Window
             spk.FirstOrDefault(m => m.Id == e.OutputDeviceId)?.Name ?? "System default", v => e.OutputDeviceId = spk.FirstOrDefault(m => m.Name == v)?.Id);
         Check(p, "I use headphones (turns off echo suppression for faster barge-in)", e.HeadphonesMode, v => e.HeadphonesMode = v);
 
-        Header(p, "Shortcuts & startup");
+        p = Section("Shortcuts & startup");
         Text(p, "Talk hotkey", e.ActivationHotkey, v => e.ActivationHotkey = v);
         Text(p, "Emergency stop hotkey", e.EmergencyStopHotkey, v => e.EmergencyStopHotkey = v);
         Check(p, "Start Gruby with Windows (in the background)", e.StartWithWindows, v => e.StartWithWindows = v);
 
-        Header(p, "Overlay");
+        p = Section("Overlay");
         Combo(p, "Theme", Enum.GetNames<ThemeMode>(), e.Theme.ToString(), v => e.Theme = Enum.Parse<ThemeMode>(v));
         Number(p, "Hide overlay after (s, 0 = never)", e.OverlayAutoHideSeconds, v => e.OverlayAutoHideSeconds = v);
         Check(p, "Click-through overlay", e.OverlayClickThrough, v => e.OverlayClickThrough = v);
         Check(p, "Reduce motion", e.ReducedMotion, v => e.ReducedMotion = v);
 
-        Header(p, "Permissions & privacy");
+        p = Section("Permissions & privacy");
         Combo(p, "Auto-approve up to", new[] { "Safe", "Low", "Medium" }, e.AutoApproveUpTo.ToString(), v => e.AutoApproveUpTo = Enum.Parse<RiskLevel>(v));
         Hint(p, "High-risk actions (deleting outside the workspace, installs, sending messages…) always ask on screen.");
         Check(p, "Let Gruby look at the screen", e.ScreenObservationEnabled, v => e.ScreenObservationEnabled = v);
         Check(p, "Screen video: while Gruby listens, stream changed frames of my screen to him (or say “watch my screen”)", e.ScreenVideo, v => e.ScreenVideo = v);
         Check(p, "Show Gruby's ghost cursor when he moves/clicks (your own pointer is handed right back)", e.GhostCursor, v => e.GhostCursor = v);
         Check(p, "Let Gruby control mouse & keyboard", e.AllowDesktopControl, v => e.AllowDesktopControl = v);
+        Check(p, "Work in the background: Gruby clicks, scrolls and types into apps without taking over my mouse (I keep using my PC)", e.BackgroundControl, v => e.BackgroundControl = v);
         Check(p, "Allow terminal commands", e.AllowTerminal, v => e.AllowTerminal = v);
         Check(p, "Allow fetching web pages", e.AllowNetworkFetch, v => e.AllowNetworkFetch = v);
         Text(p, "Never show these apps (process names, comma separated)", string.Join(", ", e.ExcludedProcesses),
             v => e.ExcludedProcesses = Split(v));
         Text(p, "Workspace folders (semicolon separated)", string.Join("; ", e.WorkspaceRoots), v => e.WorkspaceRoots = v.Split(';').Select(x => x.Trim()).Where(x => x.Length > 0).ToList());
 
-        Header(p, "Token budget (free tier friendly)");
+        p = Section("Token budget (free tier friendly)");
         Number(p, "Live model tokens/minute (free tier: 65,000)", e.LiveTokensPerMinute, v => e.LiveTokensPerMinute = v);
         Number(p, "Worker tokens/minute (0 = only obey server limits)", e.WorkerTokensPerMinute, v => e.WorkerTokensPerMinute = v);
         Number(p, "Live context before compression (tokens)", e.LiveContextTriggerTokens, v => e.LiveContextTriggerTokens = v);
@@ -424,13 +506,20 @@ public partial class DashboardWindow : Window
 
     private static List<string> Split(string v) => v.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
 
-    private static void Header(Panel p, string t) => p.Children.Add(new TextBlock { Text = t, Style = (Style)Application.Current.FindResource("SectionHeader") });
+    /// <summary>Adds a titled card to the settings page and returns the panel its rows go into.</summary>
+    private Panel Section(string title)
+    {
+        var body = new StackPanel();
+        body.Children.Add(new TextBlock { Text = title, Style = (Style)Application.Current.FindResource("SectionHeader"), Margin = new Thickness(0, 0, 0, 8) });
+        SettingsPanel.Children.Add(new Border { Style = (Style)Application.Current.FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 14), Child = body });
+        return body;
+    }
     private static void Hint(Panel p, string t) => p.Children.Add(new TextBlock { Text = t, Style = (Style)Application.Current.FindResource("Hint"), Margin = new Thickness(0, 0, 0, 4) });
 
     private static DockPanel Row(Panel p, string label, UIElement control)
     {
         var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
-        var l = new TextBlock { Text = label, Width = 300, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        var l = new TextBlock { Text = label, Width = 280, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 12, 0) };
         DockPanel.SetDock(l, Dock.Left);
         row.Children.Add(l); row.Children.Add(control);
         p.Children.Add(row);
@@ -439,7 +528,7 @@ public partial class DashboardWindow : Window
 
     private void Check(Panel p, string label, bool value, Action<bool> set)
     {
-        var c = new CheckBox { Content = label, IsChecked = value };
+        var c = new CheckBox { Content = label, IsChecked = value, Margin = new Thickness(0, 5, 0, 5) };
         p.Children.Add(c);
         _apply.Add(() => set(c.IsChecked == true));
     }

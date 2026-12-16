@@ -99,6 +99,82 @@ public sealed class GdiScreenCapture : IScreenCapture
         finally { scaled?.Dispose(); }
     }
 
+    // ------------------------------------------------------------------ windows behind other windows
+
+    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+    private const uint PW_RENDERFULLCONTENT = 2;
+
+    /// <summary>Capture one window's own content with PrintWindow, so it works even when the user's windows cover it.</summary>
+    public CapturedImage CaptureWindow(long handle, int maxWidth, int jpegQuality)
+    {
+        var h = new IntPtr(handle);
+        using var full = PrintWindowBitmap(h, out var frame);
+        Bitmap output = full;
+        Bitmap? scaled = null;
+        if (full.Width > maxWidth)
+        {
+            var hh = (int)Math.Round(full.Height * (double)maxWidth / full.Width);
+            scaled = new Bitmap(maxWidth, Math.Max(1, hh), PixelFormat.Format24bppRgb);
+            using var g = Graphics.FromImage(scaled);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(full, 0, 0, scaled.Width, scaled.Height);
+            output = scaled;
+        }
+        try { return new CapturedImage(EncodeJpeg(output, jpegQuality), output.Width, output.Height, frame, $"window \"{WindowText(h)}\" (its own pixels, even if covered)"); }
+        finally { scaled?.Dispose(); }
+    }
+
+    public byte[] WindowThumbnail(long handle, ScreenRect bounds, int width, int height)
+    {
+        try
+        {
+            using var full = PrintWindowBitmap(new IntPtr(handle), out _);
+            using var small = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(small))
+            {
+                g.InterpolationMode = InterpolationMode.Bilinear;
+                g.DrawImage(full, 0, 0, width, height);
+            }
+            var gray = new byte[width * height];
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    var c = small.GetPixel(x, y);
+                    gray[y * width + x] = (byte)((c.R * 77 + c.G * 150 + c.B * 29) >> 8);
+                }
+            return gray;
+        }
+        catch { return Thumbnail(bounds, width, height); }
+    }
+
+    private static Bitmap PrintWindowBitmap(IntPtr h, out ScreenRect frame)
+    {
+        if (IsIconic(h))
+        {
+            // A minimized window has no pixels: restore it quietly at the BOTTOM of the stack, without activating it.
+            ShowWindow(h, 4 /* SW_SHOWNOACTIVATE */);
+            SetWindowPos(h, new IntPtr(1) /* HWND_BOTTOM */, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+            Thread.Sleep(250);
+        }
+        GetWindowRect(h, out var wr);
+        var fr = FrameBounds(h);
+        int ww = Math.Max(1, wr.Right - wr.Left), wh = Math.Max(1, wr.Bottom - wr.Top);
+        using var whole = new Bitmap(ww, wh, PixelFormat.Format24bppRgb);
+        using (var g = Graphics.FromImage(whole))
+        {
+            var hdc = g.GetHdc();
+            try { PrintWindow(h, hdc, PW_RENDERFULLCONTENT); }
+            finally { g.ReleaseHdc(hdc); }
+        }
+        // Crop the invisible resize borders/shadow so pixels line up with the window's visible frame.
+        var crop = new Rectangle(Math.Max(0, fr.Left - wr.Left), Math.Max(0, fr.Top - wr.Top),
+            Math.Max(1, Math.Min(ww, fr.Right - fr.Left)), Math.Max(1, Math.Min(wh, fr.Bottom - fr.Top)));
+        crop.Intersect(new Rectangle(0, 0, ww, wh));
+        frame = new ScreenRect(fr.Left, fr.Top, crop.Width, crop.Height);
+        return whole.Clone(crop, PixelFormat.Format24bppRgb);
+    }
+
     public static Bitmap CaptureBitmap(ScreenRect rect)
     {
         var bmp = new Bitmap(Math.Max(1, rect.Width), Math.Max(1, rect.Height), PixelFormat.Format24bppRgb);

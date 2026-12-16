@@ -15,7 +15,7 @@ public sealed class DesktopLease
     private DateTimeOffset _suspendedUntil;
     private readonly TimeSpan _idleRelease;
 
-    public TimeSpan UserGracePeriod { get; set; } = TimeSpan.FromSeconds(4);
+    public TimeSpan UserGracePeriod { get; set; } = TimeSpan.FromSeconds(1.5);
     public string? Owner { get { lock (_lock) return ExpiredUnlocked() ? null : _owner; } }
     public bool IsSuspendedByUser => DateTimeOffset.Now < _suspendedUntil;
     public event Action<string?>? OwnerChanged;

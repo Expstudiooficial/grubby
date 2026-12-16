@@ -9,7 +9,7 @@ Gruby is a voice-first AI companion that lives in your tray. Say **"Hey Gruby"**
 - 🗣️ **Chat naturally in real time.** It uses Google's Gemini Live, and you can interrupt it mid-sentence. It keeps listening until you say *"Gruby, stop listening"*.
 - 😏 **Roast you, then help you.** Ask it to fix a bug and it'll mock your "error crisis" first, then actually fix it. Turn the humor slider down if your ego needs it.
 - 👀 **See your screen**, either when you ask or as a live low-fps video ("watch my screen"). It also **chimes in on its own** when it's quiet and something's worth a comment.
-- 🖱️ **Use your PC with its own ghost cursor:** a glowing purple pointer that flies to buttons and clicks while your real mouse stays yours. It can also scroll, type, use hundreds of app shortcuts, and manage windows. It asks before doing anything risky.
+- 🖱️ **Work on your PC while you keep using it.** Gruby clicks, scrolls and types straight into apps, even ones behind your current window, so your mouse and keyboard stay yours. Tell it "write this in Notepad" while you keep browsing. Its glowing purple ghost cursor shows what it's doing. If an app won't accept background input, Gruby waits until you pause, does the action, and hands your window back. It also knows hundreds of app shortcuts, manages windows, and asks before anything risky.
 - 🧠 **Remember you:** one ongoing chat plus long-term memory, stored only on your PC.
 - ⚙️ **Run tasks in the background** (coding, files, research) with a separate worker agent while you keep talking.
 
@@ -20,7 +20,9 @@ Gruby is a voice-first AI companion that lives in your tray. Say **"Hey Gruby"**
 4. **Teach it your voice** (Settings → Wake word → *Teach Gruby my voice*): say "Hey Gruby" 4 times. It takes about 20 seconds and runs fully offline, in any accent.
 5. Say "Hey Gruby". 🎉
 
-To open the chat, memory and settings later, search **"Gruby"** in Windows Search.
+To open the dashboard later (chat, background tasks, memory, usage, activity log and settings), search **"Gruby"** in Windows Search.
+
+Don't want Gruby working in the background? Turn off **Settings → Permissions & privacy → Work in the background**. It will then bring the app forward for each action and give your window back afterwards.
 
 ## Privacy & safety
 - The wake word is recognized **on your PC** by Gruby's built-in engine, trained on your own voice. No audio is sent anywhere until you activate Gruby.

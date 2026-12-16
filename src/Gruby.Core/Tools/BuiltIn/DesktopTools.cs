@@ -19,6 +19,7 @@ public sealed class DesktopContext
     public IAppLauncher? Apps { get; init; }
     public ISystemControl? System { get; init; }
     public IUiAutomation? Uia { get; init; }
+    public IBackgroundInput? Background { get; init; }
     public IClipboard? Clipboard { get; init; }
     public IAgentCursor? Cursor { get; init; }
     public required DesktopLease Lease { get; init; }
@@ -27,10 +28,24 @@ public sealed class DesktopContext
     /// <summary>Raised whenever a screenshot is about to be sent to a model (for the visible indicator).</summary>
     public event Action<string>? ScreenShared;
 
-    internal sealed record Observation(ScreenRect Rect, int ImageW, int ImageH, byte[] Thumb, DateTimeOffset Time);
+    internal sealed record Observation(ScreenRect Rect, int ImageW, int ImageH, byte[] Thumb, DateTimeOffset Time, long Window = 0);
     internal readonly ConcurrentDictionary<string, Observation> LastObservation = new();
     /// <summary>Element id → screen bounds from the caller's latest look(mode=elements).</summary>
     internal readonly ConcurrentDictionary<string, Dictionary<int, ScreenRect>> LastElements = new();
+
+    /// <summary>
+    /// The window this caller is working in: the one from its latest look (if recent and still open), else the active window.
+    /// Gruby can keep working there while the user does something else in front.
+    /// </summary>
+    internal WindowInfo? WorkWindow(string caller)
+    {
+        if (LastObservation.TryGetValue(caller, out var o) && o.Window != 0 && DateTimeOffset.Now - o.Time < TimeSpan.FromMinutes(5))
+        {
+            var w = Windows?.ListWindows().FirstOrDefault(x => x.Handle == o.Window);
+            if (w is not null) return w;
+        }
+        return Windows?.Foreground();
+    }
 
     internal void RaiseShared(string who) { try { ScreenShared?.Invoke(who); } catch { } }
 
@@ -80,12 +95,13 @@ public static class DesktopTools
                 .Int("monitor", "Monitor index for target=screen.", min: 0, max: 16)
                 .Num("x1", "Zoom box", min: 0, max: 1000).Num("y1", "Zoom box", min: 0, max: 1000)
                 .Num("x2", "Zoom box", min: 0, max: 1000).Num("y2", "Zoom box", min: 0, max: 1000)
-                .Bool("force", "Send an image even if unchanged.").Build(),
+                .Bool("force", "Send an image even if unchanged.")
+                .Str("window", "Work in this window (title/app text or handle), even if it's behind the user's; later mouse/keyboard go there in the background.").Build(),
             Timeout = TimeSpan.FromSeconds(20),
             IsEnabled = screenOn,
             Handler = (a, ctx) => a.Str("mode", "image") switch
             {
-                "elements" => LookElements(d, ctx),
+                "elements" => LookElements(d, a, ctx),
                 "text" => LookText(d, a, ctx),
                 "windows" => Task.FromResult(ListWindows(d)),
                 "monitors" => Task.FromResult(ListMonitors(d)),
@@ -98,8 +114,8 @@ public static class DesktopTools
         {
             Name = "mouse",
             Description =
-                "Mouse. action: click (default)|double_click|right_click|middle_click|move|drag|scroll|down|up. Target with element_id " +
-                "or x,y (" + XY + "). Without a target: click = where the pointer is, scroll = the window you're working in. " +
+                "Mouse (works in the background: the user keeps their own pointer). action: click (default)|double_click|right_click|middle_click|" +
+                "move|drag|scroll|down|up. Target with element_id or x,y (" + XY + "). Without a target: scroll = the window you're working in. " +
                 "scroll amount = wheel notches (+down, -up; 3 ≈ a bit, 10 ≈ a page).",
             Parameters = Schema.Object()
                 .Str("action", "click|double_click|right_click|middle_click|move|drag|scroll|down|up",
@@ -146,16 +162,35 @@ public static class DesktopTools
             IsEnabled = () => d.Uia is not null && d.Settings().AllowDesktopControl,
             Handler = async (a, ctx) =>
             {
-                await d.Lease.AcquireAsync(ctx.Caller.Id, LeaseTimeout(ctx), ctx.CancellationToken);
                 var id = (int)a.Int("id");
-                if (d.Cursor is not null && d.Settings().GhostCursor && d.LastElements.TryGetValue(ctx.Caller.Id, out var els) && els.TryGetValue(id, out var r))
+                var win = d.WorkWindow(ctx.Caller.Id);
+                if (win is not null && DesktopContext.IsBlocked(win, d.Settings())) return ToolResult.Fail("That app is excluded from automation by the user.");
+                ScreenRect r = default;
+                bool known = d.LastElements.TryGetValue(ctx.Caller.Id, out var els) && els.TryGetValue(id, out r);
+                if (known && d.Cursor is not null && d.Settings().GhostCursor)
                 {
                     await d.Cursor.MoveToAsync(r.X + r.Width / 2, r.Y + r.Height / 2, ctx.CancellationToken);
                     d.Cursor.Pulse("click");
                 }
-                var (ok, msg) = a.Str("action", "invoke") == "set_value" ? d.Uia!.SetValue(id, a.Str("value")) : d.Uia!.Invoke(id);
-                await Task.Delay(250, ctx.CancellationToken);
-                return ok ? ToolResult.Success(new JsonObject { ["result"] = msg, ["window"] = d.Windows?.Foreground()?.Title }) : ToolResult.Fail(msg);
+                bool setValue = a.Str("action", "invoke") == "set_value";
+                // Accessibility works on windows behind the user's too, and never touches the real mouse/keyboard.
+                var (ok, msg) = await Task.Run(() => setValue ? d.Uia!.SetValue(id, a.Str("value")) : d.Uia!.Invoke(id), ctx.CancellationToken);
+                if (ok)
+                {
+                    await Task.Delay(250, ctx.CancellationToken);
+                    return ToolResult.Success(new JsonObject { ["result"] = msg, ["how"] = "accessibility", ["window"] = win?.Title });
+                }
+                if (!known || r.IsEmpty) return ToolResult.Fail(msg);
+                // The control doesn't support that pattern: click it (and type) for real, in a pause of the user's input.
+                int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+                return await RealInputAsync(d, ctx, win, () =>
+                {
+                    var input = d.Input!;
+                    var back = input.CursorPosition();
+                    input.Click(cx, cy, MouseButton.Left, 1);
+                    if (setValue) { input.PressKeys("ctrl+a"); input.TypeText(a.Str("value")); }
+                    input.MoveMouse(back.x, back.y);
+                }, "No accessibility support for that, so I used a quick real click.", setValue ? "filled" : "clicked");
             },
         };
 
@@ -214,55 +249,80 @@ public static class DesktopTools
 
     // ================================================================== look implementations
 
+    /// <summary>Window a look should target: explicit window=…, else the active window (Live) / the window already being worked in (worker).</summary>
+    private static WindowInfo? LookWindow(DesktopContext d, JsonObject a, ToolContext ctx, out string? error)
+    {
+        error = null;
+        if (a.StrOrNull("window") is { Length: > 0 } t)
+        {
+            var w = FindWindowText(d, t);
+            if (w is null) error = $"No window matching '{t}'. Use look(mode=windows).";
+            return w;
+        }
+        return ctx.Caller.IsWorker ? d.WorkWindow(ctx.Caller.Id) : d.Windows?.Foreground();
+    }
+
     private static async Task<ToolResult> LookImage(DesktopContext d, JsonObject a, ToolContext ctx)
     {
         var s = d.Settings();
         if (!s.ScreenObservationEnabled) return ToolResult.Fail("The user turned off screen viewing in Gruby's settings.");
-        var fg = d.Windows?.Foreground();
-        var target = a.Str("target", "window") switch { "screen" => CaptureTarget.Monitor, "all_screens" => CaptureTarget.AllMonitors, _ => CaptureTarget.ActiveWindow };
-        if (target == CaptureTarget.ActiveWindow && fg is not null && DesktopContext.IsExcluded(fg, s))
-            return ToolResult.Fail($"The active window ({fg.ProcessName}) is privacy-excluded by the user.");
+        var targetName = a.Str("target", "window");
+        string? err = null;
+        var w = targetName == "window" ? LookWindow(d, a, ctx, out err) : null;
+        if (err is not null) return ToolResult.Fail(err);
+        var target = targetName switch { "screen" => CaptureTarget.Monitor, "all_screens" => CaptureTarget.AllMonitors, _ => CaptureTarget.ActiveWindow };
+        if (w is not null && DesktopContext.IsExcluded(w, s))
+            return ToolResult.Fail($"That window ({w.ProcessName}) is privacy-excluded by the user.");
+        bool behind = w is not null && !w.IsForeground;
         ScreenRect? region = null;
         if (a.ContainsKey("x1") && a.ContainsKey("x2") && a.ContainsKey("y1") && a.ContainsKey("y2"))
         {
+            if (behind) return ToolResult.Fail("Zoom works on what's in front; look at the whole window instead.");
             var basis = ObservationRect(d, ctx.Caller.Id);
             var (ax, ay) = Map(basis, Math.Min(a.Num("x1"), a.Num("x2")), Math.Min(a.Num("y1"), a.Num("y2")));
             var (bx, by) = Map(basis, Math.Max(a.Num("x1"), a.Num("x2")), Math.Max(a.Num("y1"), a.Num("y2")));
             region = new ScreenRect(ax, ay, Math.Max(16, bx - ax), Math.Max(16, by - ay));
+            target = CaptureTarget.Region;
         }
         return await Task.Run(() =>
         {
-            var img = d.Screen!.Capture(target, (int)a.Int("monitor", 0), region, s.ScreenshotMaxWidth, s.JpegQuality, d.Redactions());
-            var thumb = d.Screen.Thumbnail(img.SourceRect, FrameDiff.ThumbW, FrameDiff.ThumbH);
+            var img = behind
+                ? d.Screen!.CaptureWindow(w!.Handle, s.ScreenshotMaxWidth, s.JpegQuality)
+                : d.Screen!.Capture(target, (int)a.Int("monitor", 0), region, s.ScreenshotMaxWidth, s.JpegQuality, d.Redactions());
+            var thumb = behind ? d.Screen.WindowThumbnail(w!.Handle, img.SourceRect, FrameDiff.ThumbW, FrameDiff.ThumbH)
+                               : d.Screen.Thumbnail(img.SourceRect, FrameDiff.ThumbW, FrameDiff.ThumbH);
             var info = new JsonObject { ["shows"] = img.Description, ["size"] = $"{img.Width}x{img.Height}" };
-            if (fg is not null) info["window"] = $"{fg.Title} ({fg.ProcessName})";
+            if (w is not null) info["window"] = $"{w.Title} ({w.ProcessName}){(behind ? " [behind the user's window: you can still work in it]" : "")}";
             var cursor = d.Input?.CursorPosition();
-            if (cursor is { } c && img.SourceRect.Contains(c.x, c.y))
+            if (!behind && cursor is { } c && img.SourceRect.Contains(c.x, c.y))
                 info["pointer"] = $"{(int)((c.x - img.SourceRect.X) * 1000.0 / img.SourceRect.Width)},{(int)((c.y - img.SourceRect.Y) * 1000.0 / img.SourceRect.Height)}";
+            long handle = targetName == "window" ? w?.Handle ?? 0 : 0;
             if (!a.Bool("force") && region is null && d.LastObservation.TryGetValue(ctx.Caller.Id, out var prev) &&
-                prev.Rect == img.SourceRect && DateTimeOffset.Now - prev.Time < TimeSpan.FromSeconds(45) && !FrameDiff.Changed(prev.Thumb, thumb))
+                prev.Rect == img.SourceRect && prev.Window == handle && DateTimeOffset.Now - prev.Time < TimeSpan.FromSeconds(45) && !FrameDiff.Changed(prev.Thumb, thumb))
             {
                 info["unchanged"] = "Same as your previous look; reuse it.";
                 return ToolResult.Success(info);
             }
-            d.LastObservation[ctx.Caller.Id] = new DesktopContext.Observation(img.SourceRect, img.Width, img.Height, thumb, DateTimeOffset.Now);
+            d.LastObservation[ctx.Caller.Id] = new DesktopContext.Observation(img.SourceRect, img.Width, img.Height, thumb, DateTimeOffset.Now, handle);
             d.Ledger?.Record("screenshot", img.Jpeg.Length);
             d.RaiseShared(ctx.Caller.Id);
             return ToolResult.Success(info, new ImageData("image/jpeg", img.Jpeg));
         }, ctx.CancellationToken);
     }
 
-    private static Task<ToolResult> LookElements(DesktopContext d, ToolContext ctx) => Task.Run(() =>
+    private static Task<ToolResult> LookElements(DesktopContext d, JsonObject a, ToolContext ctx) => Task.Run(() =>
     {
         if (d.Uia is null) return ToolResult.Fail("UI Automation isn't available; use mode=image.");
-        var w = d.Windows?.Foreground();
+        var w = LookWindow(d, a, ctx, out var err);
+        if (err is not null) return ToolResult.Fail(err);
         if (w is null) return ToolResult.Fail("No active window.");
         if (DesktopContext.IsExcluded(w, d.Settings())) return ToolResult.Fail("That window is privacy-excluded.");
         var els = d.Uia.Inspect(w.Handle, 8, 140);
         var r = w.Bounds;
         // Coordinates in the same 0-1000 space as an image of this window, so mouse x,y also work.
-        d.LastObservation[ctx.Caller.Id] = new DesktopContext.Observation(r, r.Width, r.Height,
-            d.Screen?.Thumbnail(r, FrameDiff.ThumbW, FrameDiff.ThumbH) ?? Array.Empty<byte>(), DateTimeOffset.Now);
+        var thumb = d.Screen is null ? Array.Empty<byte>() : w.IsForeground
+            ? d.Screen.Thumbnail(r, FrameDiff.ThumbW, FrameDiff.ThumbH) : d.Screen.WindowThumbnail(w.Handle, r, FrameDiff.ThumbW, FrameDiff.ThumbH);
+        d.LastObservation[ctx.Caller.Id] = new DesktopContext.Observation(r, r.Width, r.Height, thumb, DateTimeOffset.Now, w.Handle);
         var map = new Dictionary<int, ScreenRect>();
         var sb = new StringBuilder();
         foreach (var e in els)
@@ -279,7 +339,7 @@ public static class DesktopTools
         d.LastElements[ctx.Caller.Id] = map;
         return ToolResult.Success(new JsonObject
         {
-            ["window"] = $"{w.Title} ({w.ProcessName})",
+            ["window"] = $"{w.Title} ({w.ProcessName}){(w.IsForeground ? "" : " [behind the user's window]")}",
             ["elements"] = UntrustedContent.Wrap("ui-elements", sb.Length == 0 ? "(no accessible elements; use mode=image)" : sb.ToString(), 9_000),
             ["format"] = "id type \"name\" =\"value\" @x,y",
         });
@@ -289,12 +349,16 @@ public static class DesktopTools
     {
         var s = d.Settings();
         if (!s.ScreenObservationEnabled) return ToolResult.Fail("The user turned off screen viewing in Gruby's settings.");
-        var fg = d.Windows?.Foreground();
         ScreenRect rect;
-        if (a.Str("target", "window") == "window" && fg is not null)
+        WindowInfo? w = null;
+        if (a.Str("target", "window") == "window")
         {
-            if (DesktopContext.IsExcluded(fg, s)) return ToolResult.Fail("That window is privacy-excluded.");
-            rect = fg.Bounds;
+            w = LookWindow(d, a, ctx, out var err);
+            if (err is not null) return ToolResult.Fail(err);
+            if (w is null) return ToolResult.Fail("No active window.");
+            if (DesktopContext.IsExcluded(w, s)) return ToolResult.Fail("That window is privacy-excluded.");
+            if (!w.IsForeground) return ToolResult.Fail("Text reading needs the window in front; use look(mode=elements) or mode=image for windows behind.");
+            rect = w.Bounds;
         }
         else
         {
@@ -303,8 +367,8 @@ public static class DesktopTools
             rect = (idx < mons.Count ? mons[idx] : mons[0]).Bounds;
         }
         var text = await d.Screen!.RecognizeTextAsync(rect, ctx.CancellationToken);
-        if (text is null) return ToolResult.Fail("OCR isn't available here; use mode=image.");
-        return ToolResult.Success(new JsonObject { ["window"] = fg?.Title, ["text"] = UntrustedContent.Wrap("screen-ocr", text, 16_000) });
+        if (text is null) return ToolResult.Fail("OCR isn't available here; use mode=elements or mode=image.");
+        return ToolResult.Success(new JsonObject { ["window"] = w?.Title, ["text"] = UntrustedContent.Wrap("screen-ocr", text, 16_000) });
     }
 
     private static ToolResult ListWindows(DesktopContext d)
@@ -334,16 +398,20 @@ public static class DesktopTools
         var input = d.Input!;
         var action = a.Str("action", "click");
         var s = d.Settings();
-        var fg = d.Windows?.Foreground();
+        var win = d.WorkWindow(ctx.Caller.Id);
+        if (win is not null && DesktopContext.IsBlocked(win, s))
+            return ToolResult.Fail($"That app ({win.ProcessName}) is excluded from automation by the user.");
 
         // ---- resolve target point (physical px)
         (int x, int y)? target = null;
         string? note = null;
+        int? elementId = null;
         if (a.ContainsKey("element_id"))
         {
             if (!d.LastElements.TryGetValue(ctx.Caller.Id, out var els) || !els.TryGetValue((int)a.Int("element_id"), out var r))
                 return ToolResult.Fail("Unknown element_id: call look(mode=elements) again.");
             target = (r.X + r.Width / 2, r.Y + r.Height / 2);
+            elementId = (int)a.Int("element_id");
         }
         else if (a.ContainsKey("x") && a.ContainsKey("y"))
         {
@@ -353,7 +421,8 @@ public static class DesktopTools
         else if (action == "scroll")
         {
             var cur = input.CursorPosition();
-            target = fg is not null && !fg.Bounds.Contains(cur.x, cur.y) ? (fg.Bounds.X + fg.Bounds.Width / 2, fg.Bounds.Y + fg.Bounds.Height / 2) : cur;
+            target = win is not null && (!win.IsForeground || !win.Bounds.Contains(cur.x, cur.y))
+                ? (win.Bounds.X + win.Bounds.Width / 2, win.Bounds.Y + win.Bounds.Height / 2) : cur;
         }
         else if (action is "click" or "double_click" or "right_click" or "middle_click" or "down" or "up") target = input.CursorPosition();
         else return ToolResult.Fail("Give element_id or x,y.");
@@ -369,13 +438,37 @@ public static class DesktopTools
         bool ghost = s.GhostCursor && d.Cursor is not null;
         if (ghost)
         {
-            d.Cursor!.Say(action switch { "scroll" => "Scrolling", "drag" => "Dragging", "move" => null, _ => null });
+            d.Cursor!.Say(action switch { "scroll" => "Scrolling", "drag" => "Dragging", _ => null });
             await d.Cursor.MoveToAsync(px, py, ctx.CancellationToken);
         }
         var hold = a.StrOrNull("hold");
         int amount = (int)a.Int("amount", 3);
+        if (amount == 0) amount = 3;
 
-        return await InputActionRaw(d, ctx, () =>
+        // ---- 1) background: accessibility, then posted window messages. The user's pointer never moves.
+        if (s.BackgroundControl && hold is null && win is not null && action is "click" or "double_click" or "right_click" or "middle_click" or "scroll")
+        {
+            var before = Thumb(d, win);
+            var how = await Task.Run(() => TryBackgroundMouse(d, win, action, px, py, amount, a.Bool("horizontal")), ctx.CancellationToken);
+            if (how is not null)
+            {
+                await Task.Delay(320, ctx.CancellationToken);
+                bool? changed = before is null ? null : FrameDiff.Changed(before, Thumb(d, win)!);
+                if (how == "accessibility" || changed != false)
+                {
+                    if (ghost) d.Cursor!.Pulse(action);
+                    var res = new JsonObject { ["done"] = true, ["how"] = how };
+                    if (changed is { } ch) res["changed"] = ch;
+                    if (!win.IsForeground) res["window"] = win.Title + " (behind the user's window)";
+                    if (note is not null) res["note"] = note;
+                    return ToolResult.Success(res);
+                }
+                note = "That app ignored background input, so I used the real mouse for a split second.";
+            }
+        }
+
+        // ---- 2) real mouse, slipped in while the user pauses; their pointer is put straight back.
+        return await RealInputAsync(d, ctx, win, () =>
         {
             var userPos = input.CursorPosition();
             if (hold is not null) input.KeyDown(hold);
@@ -390,24 +483,67 @@ public static class DesktopTools
                     case "down": input.MoveMouse(px, py); input.MouseDown(MouseButton.Left); break;
                     case "up": input.MoveMouse(px, py); input.MouseUp(MouseButton.Left); break;
                     case "drag": input.Drag(px, py, dragTo!.Value.x, dragTo.Value.y, MouseButton.Left, 450); break;
-                    case "scroll": input.Scroll(px, py, amount == 0 ? 3 : amount, a.Bool("horizontal")); break;
+                    case "scroll": input.Scroll(px, py, amount, a.Bool("horizontal")); break;
                     default: input.Click(px, py, MouseButton.Left, 1); break;
                 }
             }
             finally { if (hold is not null) input.KeyUp(hold); }
-            // Ghost mode: hand the real pointer straight back to the user (hover/press actions keep it there).
-            if (ghost && action is not ("move" or "down") && userPos != (px, py)) input.MoveMouse(userPos.x, userPos.y);
+            if (action is not ("move" or "down") && userPos != (px, py)) input.MoveMouse(userPos.x, userPos.y);
             if (ghost) d.Cursor!.Pulse(action);
-        }, note, (px, py));
+        }, note, "real mouse", restoreFocus: action is not ("move" or "down"));
+    }
+
+    /// <summary>Returns "accessibility" / "background" when the action was delivered without the real mouse, else null.</summary>
+    private static string? TryBackgroundMouse(DesktopContext d, WindowInfo win, string action, int x, int y, int amount, bool horizontal)
+    {
+        try
+        {
+            if (action == "scroll")
+            {
+                if (d.Uia is not null && d.Uia.ScrollAt(win.Handle, x, y, amount, horizontal).ok) return "accessibility";
+                return d.Background?.Scroll(win.Handle, x, y, amount, horizontal) == true ? "background" : null;
+            }
+            if (action == "click" && d.Uia is not null && d.Uia.InvokeAt(win.Handle, x, y).ok) return "accessibility";
+            var button = action switch { "right_click" => MouseButton.Right, "middle_click" => MouseButton.Middle, _ => MouseButton.Left };
+            return d.Background?.Click(win.Handle, x, y, button, action == "double_click" ? 2 : 1) == true ? "background" : null;
+        }
+        catch (Exception ex)
+        {
+            Gruby.Core.Diagnostics.Log.Warn("desktop", $"Background {action} failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static byte[]? Thumb(DesktopContext d, WindowInfo? w)
+    {
+        if (d.Screen is null || w is null || w.Bounds.IsEmpty) return null;
+        try
+        {
+            return w.IsForeground ? d.Screen.Thumbnail(w.Bounds, FrameDiff.ThumbW, FrameDiff.ThumbH)
+                                  : d.Screen.WindowThumbnail(w.Handle, w.Bounds, FrameDiff.ThumbW, FrameDiff.ThumbH);
+        }
+        catch { return null; }
     }
 
     // ================================================================== keyboard
+
+    private static readonly HashSet<string> SingleKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "enter", "return", "tab", "esc", "escape", "backspace", "delete", "del", "up", "down", "left", "right", "home", "end",
+        "pageup", "pagedown", "pgup", "pgdn", "space", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+    };
 
     private static async Task<ToolResult> Keyboard(DesktopContext d, JsonObject a, ToolContext ctx)
     {
         var input = d.Input!;
         var action = a.Str("action", a.ContainsKey("text") ? "type" : a.ContainsKey("name") ? "shortcut" : "press");
         int repeat = (int)a.Int("repeat", 1);
+        var s = d.Settings();
+        var win = d.WorkWindow(ctx.Caller.Id);
+        if (action != "list_shortcuts" && win is not null && DesktopContext.IsBlocked(win, s))
+            return ToolResult.Fail($"That app ({win.ProcessName}) is excluded from automation by the user.");
+        // Typing into a window that isn't in front goes straight into that window; the user keeps typing wherever they are.
+        bool background = s.BackgroundControl && win is not null && !win.IsForeground && d.Background is not null;
         switch (action)
         {
             case "list_shortcuts":
@@ -431,31 +567,58 @@ public static class DesktopTools
                 var keys = sc.Value.keys;
                 if (IsForbiddenCombo(keys)) return ToolResult.Fail("That key combination is reserved for the user.");
                 d.Cursor?.Say(sc.Value.what);
-                return await InputActionRaw(d, ctx, () => input.PressKeys(keys, repeat), null, null, $"{sc.Value.what} ({keys})");
+                if (background && SingleKeys.Contains(keys.Trim()))
+                    return await BackgroundKeysAsync(d, ctx, win!, () => Enumerable.Range(0, repeat).All(_ => d.Background!.PressKey(win!.Handle, keys.Trim())), $"{sc.Value.what} ({keys})",
+                        () => input.PressKeys(keys, repeat));
+                return await RealInputAsync(d, ctx, win, () => input.PressKeys(keys, repeat), null, $"{sc.Value.what} ({keys})");
             }
             case "press":
             {
                 var keys = a.Str("keys");
                 if (keys.Length == 0) return ToolResult.Fail("keys is required.");
                 if (IsForbiddenCombo(keys)) return ToolResult.Fail("That key combination is reserved for the user.");
-                return await InputActionRaw(d, ctx, () => input.PressKeys(keys, repeat));
+                if (background && SingleKeys.Contains(keys.Trim()))
+                    return await BackgroundKeysAsync(d, ctx, win!, () => Enumerable.Range(0, repeat).All(_ => d.Background!.PressKey(win!.Handle, keys.Trim())), keys,
+                        () => input.PressKeys(keys, repeat));
+                return await RealInputAsync(d, ctx, win, () => input.PressKeys(keys, repeat), null, keys);
             }
             case "hold":
-                return await InputActionRaw(d, ctx, () => input.KeyDown(a.Str("keys")));
+                return await RealInputAsync(d, ctx, win, () => input.KeyDown(a.Str("keys")), restoreFocus: false);
             case "release":
-                return await InputActionRaw(d, ctx, () => input.KeyUp(a.Str("keys")));
+                return await RealInputAsync(d, ctx, win, () => input.KeyUp(a.Str("keys")), restoreFocus: false);
             default:
             {
                 var text = a.Str("text");
-                if (text.Length == 0 && !a.Bool("enter")) return ToolResult.Fail("text is required.");
+                bool enter = a.Bool("enter");
+                if (text.Length == 0 && !enter) return ToolResult.Fail("text is required.");
                 d.Cursor?.Say("Typing…");
-                return await InputActionRaw(d, ctx, () =>
+                void Real()
                 {
                     if (text.Length > 200) input.PasteText(text); else if (text.Length > 0) input.TypeText(text);
-                    if (a.Bool("enter")) input.PressKeys("enter");
-                });
+                    if (enter) input.PressKeys("enter");
+                }
+                if (background)
+                    return await BackgroundKeysAsync(d, ctx, win!, () => (text.Length == 0 || d.Background!.TypeText(win!.Handle, text)) &&
+                                                                        (!enter || d.Background!.PressKey(win!.Handle, "enter")), "typed", Real);
+                return await RealInputAsync(d, ctx, win, Real, null, "typed");
             }
         }
+    }
+
+    /// <summary>Keys posted straight into a background window; if the app ignores them, falls back to a quick real keystroke.</summary>
+    private static async Task<ToolResult> BackgroundKeysAsync(DesktopContext d, ToolContext ctx, WindowInfo win, Func<bool> send, string did, Action realFallback)
+    {
+        var before = Thumb(d, win);
+        bool sent = await Task.Run(send, ctx.CancellationToken);
+        await Task.Delay(300, ctx.CancellationToken);
+        bool? changed = before is null ? null : FrameDiff.Changed(before, Thumb(d, win)!);
+        if (sent && changed != false)
+        {
+            var res = new JsonObject { ["done"] = did, ["how"] = "background", ["window"] = win.Title + " (behind the user's window)" };
+            if (changed is { } ch) res["changed"] = ch;
+            return ToolResult.Success(res);
+        }
+        return await RealInputAsync(d, ctx, win, realFallback, "That app ignored background keys, so I briefly brought it forward and typed for real.", did);
     }
 
     private static bool IsForbiddenCombo(string keys)
@@ -603,27 +766,61 @@ public static class DesktopTools
         return (x, y);
     }
 
-    /// <summary>Acquire the desktop lease, refuse excluded apps, perform, then verify via cheap change detection.</summary>
-    private static async Task<ToolResult> InputActionRaw(DesktopContext d, ToolContext ctx, Action act, string? warning = null, (int, int)? point = null, string? did = null)
+    /// <summary>
+    /// Real mouse/keyboard input. Waits for a short pause in the user's own input (so Gruby slips in between instead of
+    /// fighting them), takes the desktop lease, briefly brings the target window forward if needed and hands focus back after.
+    /// </summary>
+    private static async Task<ToolResult> RealInputAsync(DesktopContext d, ToolContext ctx, WindowInfo? win, Action act, string? warning = null,
+        string? did = null, bool restoreFocus = true)
     {
-        await d.Lease.AcquireAsync(ctx.Caller.Id, LeaseTimeout(ctx), ctx.CancellationToken);
+        var ct = ctx.CancellationToken;
+        if (d.Background is not null)
+        {
+            var until = DateTimeOffset.Now + (ctx.Caller.IsWorker ? TimeSpan.FromSeconds(45) : TimeSpan.FromSeconds(6));
+            while (d.Background.UserIdleTime() < TimeSpan.FromMilliseconds(650) && DateTimeOffset.Now < until) await Task.Delay(100, ct);
+        }
+        await d.Lease.AcquireAsync(ctx.Caller.Id, LeaseTimeout(ctx), ct);
         var s = d.Settings();
         var fg = d.Windows?.Foreground();
-        if (fg is not null && DesktopContext.IsBlocked(fg, s))
+        if (fg is not null && DesktopContext.IsBlocked(fg, s) && (win is null || win.Handle == fg.Handle))
             return ToolResult.Fail($"The focused app ({fg.ProcessName}) is excluded from automation by the user.");
-        var rect = fg?.Bounds ?? (d.LastObservation.TryGetValue(ctx.Caller.Id, out var obs) ? obs.Rect : default);
+        bool switched = false;
+        if (win is not null && fg is not null && win.Handle != fg.Handle && d.Windows is not null)
+        {
+            switched = d.Windows.Focus(win.Handle);
+            await Task.Delay(160, ct);
+        }
+        var rect = win?.Bounds ?? fg?.Bounds ?? (d.LastObservation.TryGetValue(ctx.Caller.Id, out var obs) ? obs.Rect : default);
         byte[]? before = null;
         if (d.Screen is not null && !rect.IsEmpty) before = d.Screen.Thumbnail(rect, FrameDiff.ThumbW, FrameDiff.ThumbH);
-        try { await Task.Run(act, ctx.CancellationToken); }
+        try { await Task.Run(act, ct); }
         catch (InvalidOperationException ex) { return ToolResult.Fail(ex.Message); }
         catch (ArgumentException ex) { return ToolResult.Fail(ex.Message); }
         d.Lease.Touch(ctx.Caller.Id);
-        await Task.Delay(300, ctx.CancellationToken);
-        var result = new JsonObject { ["done"] = did is null ? JsonValue.Create(true) : JsonValue.Create(did) };
+        await Task.Delay(300, ct);
+        var result = new JsonObject { ["done"] = did is null ? JsonValue.Create(true) : JsonValue.Create(did), ["how"] = "real input" };
         if (before is not null) result["changed"] = FrameDiff.Changed(before, d.Screen!.Thumbnail(rect, FrameDiff.ThumbW, FrameDiff.ThumbH));
-        var fgAfter = d.Windows?.Foreground();
-        if (fgAfter is not null && fgAfter.Handle != fg?.Handle) result["active_now"] = fgAfter.Title;
+        if (switched && restoreFocus && fg is not null)
+        {
+            d.Windows!.Focus(fg.Handle); // give the user their window back
+            result["note_focus"] = "Briefly brought the window forward, then gave the user's window back.";
+        }
+        else
+        {
+            var fgAfter = d.Windows?.Foreground();
+            if (fgAfter is not null && fgAfter.Handle != fg?.Handle) result["active_now"] = fgAfter.Title;
+        }
         if (warning is not null) result["note"] = warning;
         return ToolResult.Success(result);
+    }
+
+    private static WindowInfo? FindWindowText(DesktopContext d, string t)
+    {
+        if (d.Windows is null) return null;
+        var all = d.Windows.ListWindows();
+        if (long.TryParse(t, out var h)) return all.FirstOrDefault(w => w.Handle == h);
+        return all.FirstOrDefault(w => w.Title.Equals(t, StringComparison.OrdinalIgnoreCase))
+            ?? all.FirstOrDefault(w => w.Title.Contains(t, StringComparison.OrdinalIgnoreCase))
+            ?? all.FirstOrDefault(w => w.ProcessName.Contains(t, StringComparison.OrdinalIgnoreCase));
     }
 }
