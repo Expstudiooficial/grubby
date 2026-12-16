@@ -440,6 +440,7 @@ public partial class DashboardWindow : Window
             v => e.ChatMode = v.StartsWith("One") ? ChatMode.OneChat : ChatMode.NewChatEachTime);
         Check(p, "After “Hey Gruby”, keep listening until I say “Gruby, stop listening” (or press Stop)", e.StayListening, v => e.StayListening = v);
         Number(p, "…otherwise end after silence (s)", e.SessionIdleTimeoutSeconds, v => e.SessionIdleTimeoutSeconds = v);
+        Slider(p, "Pause before Gruby answers (s): raise it if he cuts you off", 0.5, 3, e.PauseBeforeReplyMs / 1000.0, v => e.PauseBeforeReplyMs = (int)Math.Round(v * 1000));
         Check(p, "Save tokens: only send audio while I'm actually talking", e.SaveTokensWhenSilent, v => e.SaveTokensWhenSilent = v);
         Check(p, "Let Gruby chime in on his own (quips, tips, roasts) when it's quiet", e.ProactiveComments, v => e.ProactiveComments = v);
         Number(p, "…at most once every (s)", e.ProactiveIntervalSeconds, v => e.ProactiveIntervalSeconds = v);

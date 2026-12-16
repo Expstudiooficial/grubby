@@ -39,6 +39,8 @@ public sealed class GrubySettings
     public double WakeWordSensitivity { get; set; } = 0.5;  // 0 (strict) .. 1 (eager)
     /// <summary>Play a short sound the moment Gruby hears his name (before he's connected and can answer).</summary>
     public bool WakeSound { get; set; } = true;
+    /// <summary>How long you can pause mid-sentence before Gruby answers (ms).</summary>
+    public int PauseBeforeReplyMs { get; set; } = 1300;
     public string? MicrophoneDeviceId { get; set; }
     public string? OutputDeviceId { get; set; }
     /// <summary>When true the echo gate is disabled (no speaker bleed into the mic).</summary>
@@ -147,6 +149,7 @@ public sealed class GrubySettings
         }
         HumorIntensity = Math.Clamp(HumorIntensity, 0, 10);
         WakeWordSensitivity = Math.Clamp(WakeWordSensitivity, 0, 1);
+        PauseBeforeReplyMs = Math.Clamp(PauseBeforeReplyMs, 400, 4000);
         SessionIdleTimeoutSeconds = Math.Clamp(SessionIdleTimeoutSeconds, 10, 600);
         ScreenVideoIntervalSeconds = Math.Clamp(ScreenVideoIntervalSeconds, 0.5, 30);
         ProactiveIntervalSeconds = Math.Clamp(ProactiveIntervalSeconds, 20, 1800);

@@ -136,7 +136,7 @@ public static class LiveMessages
                 ["automaticActivityDetection"] = new JsonObject
                 {
                     ["startOfSpeechSensitivity"] = o.StartSensitivityHigh ? "START_SENSITIVITY_HIGH" : "START_SENSITIVITY_LOW",
-                    ["endOfSpeechSensitivity"] = "END_SENSITIVITY_HIGH",
+                    ["endOfSpeechSensitivity"] = "END_SENSITIVITY_LOW", // don't treat a thinking pause as the end
                     ["prefixPaddingMs"] = 200,
                     ["silenceDurationMs"] = o.SilenceDurationMs,
                 },

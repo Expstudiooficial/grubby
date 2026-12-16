@@ -71,7 +71,8 @@ public sealed class GrubyBrain : IAsyncDisposable
     private bool _micStreaming;                      // currently forwarding mic audio to Live
     private readonly Queue<byte[]> _preRoll = new(); // last ~400 ms of mic audio while gated
     private const int PreRollFrames = 20;            // 20 x 20 ms
-    private const double StreamHangoverMs = 900;
+    /// <summary>Keep streaming a little past the reply pause so Gemini, not our token saver, decides the turn ended.</summary>
+    private double StreamHangoverMs => _settings().PauseBeforeReplyMs + 300;
     private volatile bool _stopAfterSpeech;          // stop_listening: go dormant once the goodbye has played
 
     public BrainState State { get; private set; } = BrainState.Dormant;
@@ -541,6 +542,7 @@ public sealed class GrubyBrain : IAsyncDisposable
             LanguageCode = s.LanguageCode,
             FunctionDeclarations = _tools.Declarations(ToolAudience.Live),
             CompressionTriggerTokens = s.LiveContextTriggerTokens,
+            SilenceDurationMs = s.PauseBeforeReplyMs,
         };
         return LiveMessages.Setup(opts, resumeHandle);
     }
