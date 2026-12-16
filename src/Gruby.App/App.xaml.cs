@@ -38,6 +38,8 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
         bool background = e.Args.Any(a => a.Equals("--background", StringComparison.OrdinalIgnoreCase));
+        if (e.Args.Any(a => a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase))) { SelfInstaller.Uninstall(); Shutdown(); return; }
+        if (SelfInstaller.InstallIfNeeded(e.Args)) { Shutdown(); return; }
 
         _mutex = new Mutex(true, MutexName, out bool first);
         if (!first)
