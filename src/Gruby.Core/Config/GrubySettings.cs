@@ -36,7 +36,7 @@ public sealed class GrubySettings
 
     // --- Wake word & audio -------------------------------------------------------------------
     public bool WakeWordEnabled { get; set; } = true;
-    public double WakeWordSensitivity { get; set; } = 0.7;  // 0 (strict) .. 1 (eager)
+    public double WakeWordSensitivity { get; set; } = 0.5;  // 0 (strict) .. 1 (eager)
     public string? MicrophoneDeviceId { get; set; }
     public string? OutputDeviceId { get; set; }
     /// <summary>When true the echo gate is disabled (no speaker bleed into the mic).</summary>
@@ -136,6 +136,12 @@ public sealed class GrubySettings
         {
             if (HumorIntensity == 6) HumorIntensity = 8; // old default → new, roastier default
             SchemaVersion = 2;
+        }
+        if (SchemaVersion < 3)
+        {
+            // The old default (0.7) woke Gruby on ordinary speech. Move users who never changed it to the new default.
+            if (Math.Abs(WakeWordSensitivity - 0.7) < 0.001) WakeWordSensitivity = 0.5;
+            SchemaVersion = 3;
         }
         HumorIntensity = Math.Clamp(HumorIntensity, 0, 10);
         WakeWordSensitivity = Math.Clamp(WakeWordSensitivity, 0, 1);

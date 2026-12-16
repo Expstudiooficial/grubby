@@ -74,6 +74,100 @@ public class WakeEngineTests
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
 
+    /// <summary>Everyday talk in the same "voice": many short syllables with random pitch movement.</summary>
+    private static byte[] Babble(double seconds, int seed)
+    {
+        var rnd = new Random(seed);
+        var parts = new List<byte[]>();
+        double total = 0;
+        while (total < seconds)
+        {
+            double dur = 0.12 + rnd.NextDouble() * 0.33, gap = 0.02 + rnd.NextDouble() * 0.13;
+            double f0 = 150 + rnd.NextDouble() * 350, f1 = 150 + rnd.NextDouble() * 350;
+            if (f1 - f0 > 120) continue; // a long rise is this test's "Hey Gruby"; everyday talk is other words
+            parts.Add(Glide(f0, f1, dur, gain: 0.15 + rnd.NextDouble() * 0.2, seed: rnd.Next(), padSeconds: gap / 2));
+            total += dur + gap;
+        }
+        return parts.SelectMany(p => p).ToArray();
+    }
+
+    private static (int hits, TemplateWakeWordDetector d, string dir) TrainedOnBabble(double sensitivity, int babbleSeed)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "gruby-wake-test-" + Guid.NewGuid().ToString("N"));
+        var d = new TemplateWakeWordDetector(dir) { Sensitivity = sensitivity };
+        Assert.True(d.Train(new[] { Glide(200, 420, 0.60, seed: 1), Glide(205, 410, 0.65, seed: 2), Glide(195, 430, 0.58, seed: 3), Glide(200, 425, 0.62, seed: 4) }).ok);
+        return (Stream(d, Babble(60, babbleSeed)), d, dir);
+    }
+
+    [Theory]
+    [InlineData(11)]
+    [InlineData(12)]
+    [InlineData(13)]
+    public void Everyday_talk_does_not_wake_him(int seed)
+    {
+        var (hits, _, dir) = TrainedOnBabble(0.5, seed);
+        try { Assert.True(hits <= 1, $"a minute of ordinary talk woke Gruby {hits} times"); }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void After_lots_of_talk_the_real_phrase_still_wakes_him()
+    {
+        var (_, d, dir) = TrainedOnBabble(0.5, 21);
+        try
+        {
+            int hits = 0;
+            d.WakeWordDetected += _ => hits++;
+            var phrase = Glide(202, 418, 0.62, gain: 0.25, seed: 9, padSeconds: 0.6);
+            for (int i = 0; i + 640 <= phrase.Length; i += 640) d.Feed(phrase[i..(i + 640)]);
+            Assert.True(hits >= 1, "the wake phrase must still stand out from everyday talk");
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Calibration_puts_the_threshold_between_own_samples_and_impostors()
+    {
+        var feats = new[] { Glide(200, 420, 0.60, seed: 1), Glide(205, 410, 0.65, seed: 2), Glide(195, 430, 0.58, seed: 3) }
+            .Select(MfccExtractor.ClipFeatures).ToList();
+        var c = TemplateWakeWordDetector.Calibrate(feats);
+        Assert.True(c.Impostor > c.Genuine, $"genuine {c.Genuine} impostor {c.Impostor}");
+        float strict = TemplateWakeWordDetector.ThresholdFor(c, 0), eager = TemplateWakeWordDetector.ThresholdFor(c, 1);
+        Assert.True(strict > c.Genuine && strict < eager && eager < c.Impostor);
+    }
+
+    private sealed class FakeOsWake : Gruby.Core.Platform.IWakeWordDetector
+    {
+        public event Action<double>? WakeWordDetected;
+        public bool IsAvailable { get; set; } = true;
+        public string? UnavailableReason => null;
+        public double Sensitivity { get; set; }
+        public void Fire(double c) => WakeWordDetected?.Invoke(c);
+        public void Start() { } public void Stop() { } public void Feed(byte[] pcm16k) { } public void Dispose() { }
+    }
+
+    [Fact]
+    public void Os_recognizer_alone_needs_high_confidence_once_voice_is_trained()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "gruby-wake-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var own = new TemplateWakeWordDetector(dir);
+            var os = new FakeOsWake();
+            var c = new CompositeWakeWordDetector(own, os);
+            int hits = 0;
+            c.WakeWordDetected += _ => hits++;
+            os.Fire(0.6);
+            Assert.Equal(1, hits); // untrained: the OS engine is all we have
+            Assert.True(own.Train(new[] { Glide(200, 420, 0.60, seed: 1), Glide(205, 410, 0.65, seed: 2) }).ok);
+            os.Fire(0.6);
+            Assert.Equal(1, hits); // trained: a so-so OS guess no longer wakes Gruby
+            os.Fire(0.9);
+            Assert.Equal(2, hits);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
     [Fact]
     public void Training_rejects_too_few_or_silent_samples()
     {
@@ -148,6 +242,12 @@ public class ProtocolAndSettingsTests
         Assert.Equal(8, old.HumorIntensity);
         old.HumorIntensity = 6; old.Normalize();
         Assert.Equal(6, old.HumorIntensity); // user's later choice is respected
+
+        var oldWake = JsonSerializer.Deserialize<GrubySettings>("{\"SchemaVersion\":2,\"WakeWordSensitivity\":0.7}", SettingsStore.JsonOptions)!;
+        oldWake.Normalize();
+        Assert.Equal(0.5, oldWake.WakeWordSensitivity); // the over-eager old default is lowered once
+        oldWake.WakeWordSensitivity = 0.7; oldWake.Normalize();
+        Assert.Equal(0.7, oldWake.WakeWordSensitivity);
 
         var fresh = new GrubySettings();
         fresh.Normalize();

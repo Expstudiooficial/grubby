@@ -125,16 +125,46 @@ public sealed class MfccExtractor
         int first = frames.FindIndex(f => f.e > gate), last = frames.FindLastIndex(f => f.e > gate);
         if (first < 0) return Array.Empty<float[]>();
         first = Math.Max(0, first - 3); last = Math.Min(frames.Count - 1, last + 3);
-        var seg = frames.Skip(first).Take(last - first + 1).Select(f => f.c).ToArray();
-        return Normalize(seg);
+        var seg = frames.Skip(first).Take(last - first + 1).ToList();
+        return Features(seg.Select(f => f.c).ToList(), seg.Select(f => f.e).ToList(), _ => true);
     }
 
-    public static float[][] Normalize(IReadOnlyList<float[]> seg)
+    private const float EnergyWeight = 3f, DeltaWeight = 1f;
+
+    /// <summary>
+    /// Matching features per frame: mean-normalized cepstra (voice colour), the loudness contour relative to the
+    /// speech's average (syllable rhythm, volume-independent) and cepstral deltas (how fast the sound changes).
+    /// Means are taken over the frames <paramref name="isSpeech"/> selects.
+    /// </summary>
+    public static float[][] Features(IReadOnlyList<float[]> c, IReadOnlyList<float> e, Func<int, bool> isSpeech)
     {
-        int d = seg[0].Length;
-        var mean = new float[d];
-        foreach (var f in seg) for (int i = 0; i < d; i++) mean[i] += f[i] / seg.Count;
-        return seg.Select(f => f.Select((v, i) => v - mean[i]).ToArray()).ToArray();
+        int n = c.Count;
+        if (n == 0) return Array.Empty<float[]>();
+        int d = c[0].Length, cnt = 0;
+        var mean = new float[d]; float meanE = 0;
+        for (int t = 0; t < n; t++)
+        {
+            if (!isSpeech(t)) continue;
+            cnt++; meanE += e[t];
+            for (int i = 0; i < d; i++) mean[i] += c[t][i];
+        }
+        if (cnt == 0) return Array.Empty<float[]>();
+        for (int i = 0; i < d; i++) mean[i] /= cnt;
+        meanE /= cnt;
+        var o = new float[n][];
+        for (int t = 0; t < n; t++)
+        {
+            var v = new float[d * 2 + 1];
+            float[] p1 = c[Math.Max(0, t - 1)], n1 = c[Math.Min(n - 1, t + 1)], p2 = c[Math.Max(0, t - 2)], n2 = c[Math.Min(n - 1, t + 2)];
+            for (int i = 0; i < d; i++)
+            {
+                v[i] = c[t][i] - mean[i];
+                v[d + i] = DeltaWeight * ((n1[i] - p1[i]) + 2 * (n2[i] - p2[i])) / 10f;
+            }
+            v[d * 2] = EnergyWeight * Math.Clamp(e[t] - meanE, -6f, 3f);
+            o[t] = v;
+        }
+        return o;
     }
 }
 
@@ -170,12 +200,13 @@ public static class Dtw
 
     /// <summary>
     /// Subsequence DTW: best match of <paramref name="t"/> ending at the last frame of <paramref name="x"/>, with a
-    /// free start. The matched span must be 0.6–1.7× the template length (no squashing a word into a cough).
+    /// free start. The matched span must be 0.7–1.5× the template length (no squashing a word into a cough or
+    /// stretching it over a whole sentence).
     /// </summary>
     public static float EndingAtLast(float[][] t, float[][] x)
     {
         int n = t.Length, m = x.Length;
-        if (n == 0 || m < n * 0.6) return float.MaxValue;
+        if (n == 0 || m < n * 0.7) return float.MaxValue;
         var D = new float[n, m]; var L = new int[n, m]; var S = new int[n, m];
         for (int j = 0; j < m; j++) { D[0, j] = Dist(t[0], x[j]); L[0, j] = 1; S[0, j] = j; }
         for (int i = 1; i < n; i++)
@@ -187,7 +218,7 @@ public static class Dtw
                 D[i, j] = best + Dist(t[i], x[j]); L[i, j] = bl + 1; S[i, j] = bs;
             }
         int span = m - S[n - 1, m - 1];
-        if (span < n * 0.6 || span > n * 1.7) return float.MaxValue;
+        if (span < n * 0.7 || span > n * 1.5) return float.MaxValue;
         return D[n - 1, m - 1] / L[n - 1, m - 1];
     }
 }
@@ -203,18 +234,20 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
     private readonly MfccExtractor _mfcc = new();
     private readonly List<(float[] c, float e)> _buf = new();
     private List<float[][]> _templates = new();
-    private float _intra = 1;
+    private Calibration _cal = new(1, 2);
+    /// <summary>Recent match distances while the user was just talking (not saying the wake word): the "everyday speech" baseline.</summary>
+    private readonly Queue<float> _recent = new();
     private bool _running;
     private int _sinceEval;
     private float _noise = -9;
-    private DateTime _cooldownUntil;
+    private int _cooldownFrames; // audio frames (10 ms) to ignore after a wake
 
     public event Action<double>? WakeWordDetected;
     /// <summary>Live match quality 0..1 (1 = perfect) for the training UI's test meter.</summary>
     public event Action<double>? Score;
     public bool IsAvailable { get { lock (_lock) return _templates.Count >= 2; } }
     public string? UnavailableReason => IsAvailable ? null : "Teach Gruby your voice first: Settings → Wake word → Train.";
-    public double Sensitivity { get; set; } = 0.6;
+    public double Sensitivity { get; set; } = 0.5;
     public int TemplateCount { get { lock (_lock) return _templates.Count; } }
     public const int MaxFrames = 250;
 
@@ -224,10 +257,75 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
         Load();
     }
 
-    /// <summary>Distance threshold: generous multiple of how much the user's own samples differ from each other.</summary>
-    public float Threshold => _intra * (float)(1.25 + 0.65 * Math.Clamp(Sensitivity, 0, 1));
+    /// <summary>
+    /// How far apart the user's own samples are (<see cref="Genuine"/>) versus how close the same voice saying the
+    /// same sounds in the wrong order gets (<see cref="Impostor"/>: reversed and shuffled samples). Everyday speech
+    /// in the user's voice looks like the impostors, so the threshold sits between the two, close to the genuine side.
+    /// </summary>
+    public readonly record struct Calibration(float Genuine, float Impostor);
+
+    public Calibration Calib { get { lock (_lock) return _cal; } }
+
+    /// <summary>Distance a match must beat. Sensitivity 0 = strict (just above the user's own spread), 1 = eager.</summary>
+    public float Threshold => ThresholdFor(Calib, Sensitivity);
+
+    public static float ThresholdFor(Calibration c, double sensitivity)
+    {
+        float floor = c.Genuine * 1.1f;
+        if (c.Impostor <= floor * 1.05f) return floor; // samples barely separable from impostors: stay strict
+        return floor + (c.Impostor - floor) * (float)(0.20 + 0.40 * Math.Clamp(sensitivity, 0, 1));
+    }
+
+    /// <summary>Builds the calibration from the trimmed training clips' features.</summary>
+    public static Calibration Calibrate(IReadOnlyList<float[][]> feats)
+    {
+        float genuine = 0;
+        for (int i = 0; i < feats.Count; i++)
+            for (int j = 0; j < feats.Count; j++)
+            {
+                if (i == j) continue;
+                var d = Dtw.EndingAtLast(feats[i], feats[j]);
+                if (d == float.MaxValue) d = Dtw.Full(feats[i], feats[j]); // very different lengths: compare whole clips
+                genuine = Math.Max(genuine, d);
+            }
+        float impostor = float.MaxValue;
+        foreach (var t in feats)
+            foreach (var x in feats)
+                foreach (var fake in Impostors(x))
+                    impostor = Math.Min(impostor, Dtw.EndingAtLast(t, fake));
+        if (impostor == float.MaxValue) impostor = genuine * 2;
+        return new Calibration(Math.Max(genuine, 1e-3f), impostor);
+    }
+
+    /// <summary>Same voice, same sounds, wrong order: the clip reversed, and its quarters shuffled.</summary>
+    private static IEnumerable<float[][]> Impostors(float[][] x)
+    {
+        yield return x.Reverse().ToArray();
+        int q = x.Length / 4;
+        if (q < 3) yield break;
+        float[][] Part(int k) => x.Skip(k * q).Take(k == 3 ? x.Length - 3 * q : q).ToArray();
+        yield return Part(2).Concat(Part(3)).Concat(Part(0)).Concat(Part(1)).ToArray();
+        yield return Part(1).Concat(Part(0)).Concat(Part(3)).Concat(Part(2)).ToArray();
+        yield return Part(3).Concat(Part(1)).Concat(Part(2)).Concat(Part(0)).ToArray();
+    }
+
+    /// <summary>
+    /// Everyday-speech gate: once Gruby has heard some ordinary talk, a wake word must also beat almost all of it
+    /// (the lowest ~1–2% of recent distances), so chatter that happens to sit under the threshold doesn't wake him.
+    /// </summary>
+    private bool StandsOut(float best, double sensitivity)
+    {
+        float[] r;
+        lock (_lock) { if (_recent.Count < 120) return true; r = _recent.ToArray(); }
+        Array.Sort(r);
+        double q = 0.005 + 0.02 * Math.Clamp(sensitivity, 0, 1);
+        return best < r[(int)(r.Length * q)];
+    }
 
     public void Start() { lock (_lock) { _running = true; _buf.Clear(); _mfcc.Reset(); } }
+
+    /// <summary>Clears the everyday-speech baseline (after retraining, or for tests).</summary>
+    public void ResetBaseline() { lock (_lock) _recent.Clear(); }
     public void Stop() { lock (_lock) _running = false; }
     public void Dispose() => Stop();
 
@@ -243,30 +341,41 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
                 if (_buf.Count > MaxFrames) _buf.RemoveAt(0);
                 _noise = e < _noise ? e : _noise + 0.002f * (e - _noise); // slow-rising noise floor
                 _sinceEval++;
+                if (_cooldownFrames > 0) _cooldownFrames--;
             });
-            if (_sinceEval < 5 || DateTime.Now < _cooldownUntil) return;
+            if (_sinceEval < 5 || _cooldownFrames > 0) return;
             _sinceEval = 0;
             int maxT = _templates.Max(t => t.Length);
             // Only evaluate right after speech: the last 300 ms must contain clearly-above-noise frames.
             if (!_buf.TakeLast(30).Any(f => f.e > _noise + 2.0f)) return;
             int take = Math.Min(_buf.Count, (int)(maxT * 1.8) + 5);
             var tail = _buf.Skip(_buf.Count - take).ToList();
-            var speech = tail.Where(f => f.e > _noise + 1.0f).Select(f => f.c).ToList();
-            if (speech.Count < 10) return;
-            var mean = new float[speech[0].Length];
-            foreach (var s in speech) for (int i = 0; i < mean.Length; i++) mean[i] += s[i] / speech.Count;
-            window = tail.Select(f => f.c.Select((v, i) => v - mean[i]).ToArray()).ToArray();
+            float gate = _noise + 1.0f;
+            if (tail.Count(f => f.e > gate) < 10) return;
+            window = MfccExtractor.Features(tail.Select(f => f.c).ToList(), tail.Select(f => f.e).ToList(), t => tail[t].e > gate);
             templates = _templates;
         }
-        float best = templates.Min(t => Dtw.EndingAtLast(t, window));
-        var thr = Threshold;
+        var scores = templates.Select(t => Dtw.EndingAtLast(t, window)).OrderBy(v => v).ToArray();
+        float best = scores[0];
+        double sens = Sensitivity;
+        var thr = ThresholdFor(Calib, sens);
         try { Score?.Invoke(Math.Clamp(1 - (best - thr * 0.5) / thr, 0, 1)); } catch { }
-        if (best < thr)
+        // More than one of the user's samples must agree (a random word can resemble one recording by chance).
+        bool agree = scores.Length < 2 || scores[1] < thr * 1.25f;
+        if (best < thr && agree && StandsOut(best, sens))
         {
-            lock (_lock) { _cooldownUntil = DateTime.Now.AddSeconds(2); _buf.Clear(); }
+            lock (_lock) { _cooldownFrames = 200; _buf.Clear(); }
             Log.Info("wake", $"Wake word (own engine) distance {best:0.00} < {thr:0.00}");
             WakeWordDetected?.Invoke(Math.Clamp(1 - best / (thr * 2), 0.5, 1));
+            return;
         }
+        if (best == float.MaxValue) return;
+        lock (_lock)
+        {
+            _recent.Enqueue(best);
+            while (_recent.Count > 600) _recent.Dequeue();
+        }
+        if (best < thr) Log.Debug("wake", $"Near-miss ignored: distance {best:0.00} (agree={agree}), sounds like everyday speech");
     }
 
     // ------------------------------------------------------------------ training
@@ -278,16 +387,16 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
         var feats = samples.Select(MfccExtractor.ClipFeatures).ToList();
         if (feats.Any(f => f.Length < 25)) return (false, "One recording was too short or too quiet. Say “Hey Gruby” a bit louder.");
         if (feats.Any(f => f.Length > 300)) return (false, "One recording was too long. Just say “Hey Gruby”.");
-        var pair = new List<float>();
-        for (int i = 0; i < feats.Count; i++) for (int j = i + 1; j < feats.Count; j++) pair.Add(Dtw.Full(feats[i], feats[j]));
-        float intra = pair.Count == 0 ? 10 : pair.Average();
+        var cal = Calibrate(feats);
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir, "sample*.pcm")) File.Delete(f);
         for (int i = 0; i < samples.Count; i++) File.WriteAllBytes(Path.Combine(_dir, $"sample{i}.pcm"), samples[i]);
-        File.WriteAllText(Path.Combine(_dir, "wake.json"), JsonSerializer.Serialize(new { intra, created = DateTimeOffset.Now }));
-        lock (_lock) { _templates = feats; _intra = intra; _buf.Clear(); }
-        Log.Info("wake", $"Trained own wake word: {feats.Count} samples, intra-distance {intra:0.00}");
-        return (true, "Got it! Gruby now knows your “Hey Gruby”.");
+        File.WriteAllText(Path.Combine(_dir, "wake.json"), JsonSerializer.Serialize(new { genuine = cal.Genuine, impostor = cal.Impostor, created = DateTimeOffset.Now }));
+        lock (_lock) { _templates = feats; _cal = cal; _buf.Clear(); _recent.Clear(); }
+        Log.Info("wake", $"Trained own wake word: {feats.Count} samples, genuine {cal.Genuine:0.00}, impostor {cal.Impostor:0.00}");
+        return cal.Impostor <= cal.Genuine * 1.15f
+            ? (true, "Saved, but your recordings varied a lot, so Gruby will be strict. For best results, retrain somewhere quiet and say it the same way each time.")
+            : (true, "Got it! Gruby now knows your “Hey Gruby”.");
     }
 
     public void Forget()
@@ -303,24 +412,39 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
             if (!Directory.Exists(_dir)) return;
             var samples = Directory.GetFiles(_dir, "sample*.pcm").OrderBy(f => f).Select(File.ReadAllBytes).ToList();
             var feats = samples.Select(MfccExtractor.ClipFeatures).Where(f => f.Length >= 25).ToList();
-            float intra = 10;
-            var meta = Path.Combine(_dir, "wake.json");
-            if (File.Exists(meta)) intra = JsonDocument.Parse(File.ReadAllText(meta)).RootElement.GetProperty("intra").GetSingle();
-            lock (_lock) { _templates = feats; _intra = intra; }
+            var cal = feats.Count >= 2 ? Calibrate(feats) : new Calibration(1, 2); // recomputed from the samples, so older trainings get the fix too
+            lock (_lock) { _templates = feats; _cal = cal; }
         }
         catch (Exception ex) { Log.Warn("wake", "Couldn't load wake samples: " + ex.Message); }
     }
 }
 
-/// <summary>Runs Gruby's own engine and (optionally) an OS engine side by side; either can wake Gruby.</summary>
+/// <summary>
+/// Runs Gruby's own engine (first) and optionally an OS engine side by side. Once the user has trained their voice,
+/// the own engine decides; an OS engine can then only wake Gruby on its own with a high-confidence hit, because a
+/// one-phrase OS grammar tends to map any speech onto "Hey Gruby".
+/// </summary>
 public sealed class CompositeWakeWordDetector : IWakeWordDetector
 {
+    public const double OsAloneMinConfidence = 0.85;
     private readonly IWakeWordDetector[] _all;
     public event Action<double>? WakeWordDetected;
     public CompositeWakeWordDetector(params IWakeWordDetector[] detectors)
     {
         _all = detectors;
-        foreach (var d in _all) d.WakeWordDetected += c => WakeWordDetected?.Invoke(c);
+        for (int i = 0; i < _all.Length; i++)
+        {
+            bool primary = i == 0;
+            _all[i].WakeWordDetected += c =>
+            {
+                if (!primary && _all[0].IsAvailable && c < OsAloneMinConfidence)
+                {
+                    Log.Debug("wake", $"OS recognizer hit ({c:0.00}) ignored: your trained voice model didn't hear “Hey Gruby”");
+                    return;
+                }
+                WakeWordDetected?.Invoke(c);
+            };
+        }
     }
     public IReadOnlyList<IWakeWordDetector> Detectors => _all;
     public bool IsAvailable => _all.Any(d => d.IsAvailable);

@@ -41,6 +41,7 @@ Gruby keeps the conversation going with a rolling summary instead of re-sending 
   Add-WindowsCapability -Online -Name Language.Speech~~~en-US~0.0.1.0
   ```
   Also check Windows Settings → Privacy & security → Microphone → *Let desktop apps access your microphone* is **On**.
+- **Gruby wakes up when you didn't call him:** lower *Wake sensitivity* (Settings → Wake word), or retrain somewhere quiet and say "Hey Gruby" the same way each time. Once your voice is trained, Windows' recognizer can no longer wake him on a guess.
 - **Logs:** `%LOCALAPPDATA%\Gruby\logs\gruby.log`
 
 ## Build from source

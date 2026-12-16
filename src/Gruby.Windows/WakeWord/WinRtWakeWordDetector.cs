@@ -17,7 +17,7 @@ public sealed class WinRtWakeWordDetector : IWakeWordDetector
     public event Action<double>? WakeWordDetected;
     public bool IsAvailable { get; }
     public string? UnavailableReason { get; }
-    public double Sensitivity { get; set; } = 0.7;
+    public double Sensitivity { get; set; } = 0.5;
 
     public WinRtWakeWordDetector()
     {
@@ -35,7 +35,7 @@ public sealed class WinRtWakeWordDetector : IWakeWordDetector
                 var conf = e.Result.Confidence switch
                 {
                     SpeechRecognitionConfidence.High => 0.9, SpeechRecognitionConfidence.Medium => 0.7,
-                    SpeechRecognitionConfidence.Low => 0.45, _ => 0.0,
+                    SpeechRecognitionConfidence.Low => 0.3, _ => 0.0, // Low = "matched something to the only phrase it knows"
                 };
                 Log.Debug("wake", $"WinRT heard '{e.Result.Text}' ({e.Result.Confidence})");
                 if (conf < SapiWakeWordDetector.Threshold(Sensitivity) || (DateTime.Now - _lastFire).TotalSeconds < 2) return;

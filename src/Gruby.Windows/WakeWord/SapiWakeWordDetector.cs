@@ -40,8 +40,11 @@ public sealed class SapiWakeWordDetector : IWakeWordDetector
     public double Sensitivity { get; set; } = 0.55;
     public bool IsRunning => _engine is not null;
 
-    /// <summary>Confidence needed for a match: 0.70 at sensitivity 0, 0.20 at sensitivity 1 (forgiving: near-misses like "hey groovy" count).</summary>
-    public static double Threshold(double sensitivity) => 0.70 - 0.50 * Math.Clamp(sensitivity, 0, 1);
+    /// <summary>
+    /// Confidence needed for a match: 0.85 at sensitivity 0, 0.50 at sensitivity 1. A one-phrase grammar maps almost any
+    /// speech onto "Hey Gruby" with low confidence, so low-confidence results must not count.
+    /// </summary>
+    public static double Threshold(double sensitivity) => 0.85 - 0.35 * Math.Clamp(sensitivity, 0, 1);
 
     public SapiWakeWordDetector()
     {
