@@ -49,4 +49,4 @@ Built in C#/.NET 10 (WPF). ⚠️ This is an early preview: expect rough edges a
 ## License
 See [LICENSE](LICENSE).
 
-be aware he can roast lol
+be aware he can roast lol  also to be fine vitch this ima share my name vitch yall im Andrej 
