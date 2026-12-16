@@ -6,9 +6,10 @@
 
 Gruby is a voice-first AI companion that lives in your tray. Say **"Hey Gruby"** (or press **Ctrl+Alt+G**) and just talk to it. It can:
 
-- 🗣️ **Chat naturally in real time.** It uses Google's Gemini Live, and you can interrupt it mid-sentence.
-- 👀 **See your screen** when you ask, and help with whatever is on it.
-- 🖱️ **Use your PC:** open apps, click, type and manage windows. It asks before doing anything risky.
+- 🗣️ **Chat naturally in real time.** It uses Google's Gemini Live, and you can interrupt it mid-sentence. It keeps listening until you say *"Gruby, stop listening"*.
+- 😏 **Roast you, then help you.** Ask it to fix a bug and it'll mock your "error crisis" first, then actually fix it. Turn the humor slider down if your ego needs it.
+- 👀 **See your screen**, either when you ask or as a live low-fps video ("watch my screen"). It also **chimes in on its own** when it's quiet and something's worth a comment.
+- 🖱️ **Use your PC with its own ghost cursor:** a glowing purple pointer that flies to buttons and clicks while your real mouse stays yours. It can also scroll, type, use hundreds of app shortcuts, and manage windows. It asks before doing anything risky.
 - 🧠 **Remember you:** one ongoing chat plus long-term memory, stored only on your PC.
 - ⚙️ **Run tasks in the background** (coding, files, research) with a separate worker agent while you keep talking.
 
@@ -16,22 +17,24 @@ Gruby is a voice-first AI companion that lives in your tray. Say **"Hey Gruby"**
 1. Download **GrubySetup.exe** (or **Gruby.exe**) from the [Releases](../../releases) page.
 2. Run it. It installs for your user only, so no admin rights are needed.
 3. Get a **free Gemini API key** at [aistudio.google.com](https://aistudio.google.com/apikey) and paste it into Gruby's Settings.
-4. Say "Hey Gruby". 🎉
+4. **Teach it your voice** (Settings → Wake word → *Teach Gruby my voice*): say "Hey Gruby" 4 times. It takes about 20 seconds and runs fully offline, in any accent.
+5. Say "Hey Gruby". 🎉
 
 To open the chat, memory and settings later, search **"Gruby"** in Windows Search.
 
 ## Privacy & safety
-- The wake word is recognized **on your PC**. No audio is sent anywhere until you activate Gruby.
+- The wake word is recognized **on your PC** by Gruby's built-in engine, trained on your own voice. No audio is sent anywhere until you activate Gruby.
+- While active, audio only streams while you're actually talking. Screen video is **off by default**, and a 👁 badge shows when it's on.
 - Your API key is encrypted with Windows DPAPI. These builds contain **no key**: everyone uses their own.
 - Memories, chat history and logs stay in `%LOCALAPPDATA%\Gruby`. You can view, edit, export or delete them in the app.
 - Risky actions always show an **on-screen approval**. Emergency stop: **Ctrl+Alt+Q**, or press **Esc three times**.
 - Password managers and private browser windows are hidden from Gruby's screen view.
 
 ## Free tier friendly
-Gruby keeps the conversation going with a rolling summary instead of re-sending the whole history. That keeps each voice turn to about 4–5k tokens, well inside the free tier (65K tokens/min for `gemini-4-live`). The **Usage** tab shows live token meters.
+Gruby keeps the conversation going with a rolling summary instead of re-sending the whole history. That keeps each voice turn to about 4–5k tokens, well inside the free tier (65K tokens/min for `gemini-4-live`). It only sends your mic audio while you speak, and only changed screen frames (about 250 tokens each). The **Usage** tab shows live token meters.
 
 ## Troubleshooting
-- **"Hey Gruby" does nothing:** use **Ctrl+Alt+G** for now, and check the tray pop-up. Then install the English speech pack by running this in **PowerShell as Administrator** and restarting Gruby:
+- **"Hey Gruby" does nothing:** open Settings → Wake word → **Teach Gruby my voice** and use the *Test it* button. If it misses, raise *Wake sensitivity*. **Ctrl+Alt+G** always works. Optionally, Windows' own recognizer can listen too, if you install the speech pack (**PowerShell as Administrator**, then restart Gruby):
   ```powershell
   Add-WindowsCapability -Online -Name Language.Speech~~~en-US~0.0.1.0
   ```
@@ -42,7 +45,7 @@ Gruby keeps the conversation going with a rolling summary instead of re-sending 
 ```
 dotnet publish src/Gruby.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o publish
 ```
-To build the installer, run Inno Setup on `installer/Gruby.iss`. GitHub Actions builds both on every push.
+To build the installer, run Inno Setup on `installer/Gruby.iss`. GitHub Actions builds and tests on every push, and every push to `main` publishes a new release automatically (with no key inside, ever).
 
 Built in C#/.NET 10 (WPF). ⚠️ This is an early preview: expect rough edges and please open an issue.
 

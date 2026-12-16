@@ -156,6 +156,15 @@ public static class LiveMessages
         }
     };
 
+    /// <summary>One frame of a continuous screen "video" stream (JPEG).</summary>
+    public static JsonObject Video(ReadOnlySpan<byte> jpeg) => new()
+    {
+        ["realtimeInput"] = new JsonObject
+        {
+            ["video"] = new JsonObject { ["data"] = Convert.ToBase64String(jpeg), ["mimeType"] = "image/jpeg" }
+        }
+    };
+
     public static JsonObject AudioStreamEnd() => new() { ["realtimeInput"] = new JsonObject { ["audioStreamEnd"] = true } };
 
     public static JsonObject Text(string text) => new() { ["realtimeInput"] = new JsonObject { ["text"] = text } };

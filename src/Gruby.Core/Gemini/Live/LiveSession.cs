@@ -403,6 +403,9 @@ public sealed class LiveSession : IAsyncDisposable
 
     public Task<bool> SendAudioStreamEndAsync() => SendRawAsync(LiveMessages.AudioStreamEnd(), "gemini-live:control");
 
+    public Task<bool> SendVideoFrameAsync(byte[] jpeg) =>
+        State == LiveState.Connected ? SendRawAsync(LiveMessages.Video(jpeg), "gemini-live:video") : Task.FromResult(false);
+
     public Task<bool> SendTextAsync(string text) => SendRawAsync(LiveMessages.Text(text), "gemini-live:text");
 
     public Task<bool> SendToolResponsesAsync(IReadOnlyList<FunctionResponsePayload> responses)

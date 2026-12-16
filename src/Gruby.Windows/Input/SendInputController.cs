@@ -24,6 +24,8 @@ public sealed class SendInputController : IInputController
         ["playpause"] = 0xB3, ["nexttrack"] = 0xB0, ["prevtrack"] = 0xB1, ["stop"] = 0xB2,
         ["plus"] = 0xBB, ["minus"] = 0xBD, ["comma"] = 0xBC, ["period"] = 0xBE, ["slash"] = 0xBF, ["backslash"] = 0xDC,
         ["semicolon"] = 0xBA, ["quote"] = 0xDE, ["backtick"] = 0xC0, ["openbracket"] = 0xDB, ["closebracket"] = 0xDD,
+        ["equals"] = 0xBB, ["bracketleft"] = 0xDB, ["bracketright"] = 0xDD, ["numlock"] = 0x90, ["scrolllock"] = 0x91,
+        ["browserback"] = 0xA6, ["browserforward"] = 0xA7, ["browserrefresh"] = 0xA8, ["browserhome"] = 0xAC,
     };
 
     private static readonly HashSet<ushort> ExtendedKeys = new() { 0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5B, 0x5C, 0x5D, 0x2C, 0x6F, 0x90 };
@@ -176,6 +178,14 @@ public sealed class SendInputController : IInputController
 
     public void PressKeys(string combo, int repeat = 1)
     {
+        // "ctrl+k z" = a chord sequence: press each space-separated step in order.
+        var steps = combo.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (steps.Length > 1 && !combo.Contains("+ ") && !combo.Contains(" +"))
+        {
+            for (int r = 0; r < Math.Max(1, repeat); r++)
+                foreach (var step in steps) { PressKeys(step, 1); Thread.Sleep(60); }
+            return;
+        }
         var vks = ParseCombo(combo);
         for (int r = 0; r < Math.Max(1, repeat); r++)
         {
@@ -186,6 +196,20 @@ public sealed class SendInputController : IInputController
             finally { lock (_lock) foreach (var v in vks) _held.Remove(v); }
             if (repeat > 1) Thread.Sleep(40);
         }
+    }
+
+    public void KeyDown(string combo)
+    {
+        var vks = ParseCombo(combo);
+        lock (_lock) foreach (var v in vks) _held.Add(v);
+        Send(vks.Select(v => Key(v, false)).ToArray());
+    }
+
+    public void KeyUp(string combo)
+    {
+        var vks = ParseCombo(combo);
+        Send(Enumerable.Reverse(vks).Select(v => Key(v, true)).ToArray());
+        lock (_lock) foreach (var v in vks) _held.Remove(v);
     }
 
     public void PasteText(string text)

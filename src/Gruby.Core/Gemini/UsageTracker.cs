@@ -143,7 +143,7 @@ public sealed class UsageTracker
     private void Apply(ModelUsage u, JsonObject? m)
     {
         if (m is null) return;
-        long Read(string k) => m[k] is JsonValue v && v.TryGetValue<long>(out var x) ? x : 0;
+        long Read(string k) => m[k] is JsonValue v ? (v.TryGetValue<long>(out var x) ? x : v.TryGetValue<int>(out var i) ? i : 0) : 0;
         Interlocked.Add(ref u.PromptTokens, Read("promptTokenCount"));
         RecordInputTokens(u.Model, Read("promptTokenCount"));
         Interlocked.Add(ref u.ResponseTokens, Read("candidatesTokenCount") + Read("responseTokenCount"));

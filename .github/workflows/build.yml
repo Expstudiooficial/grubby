@@ -2,25 +2,77 @@ name: build
 on:
   push:
   workflow_dispatch:
+
+permissions:
+  contents: write   # lets the main-branch build publish a GitHub Release
+
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      GRUBY_EMBED_API_KEY: ""   # public builds never contain an API key
+      GRUBY_VERSION: 0.2.${{ github.run_number }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+
       - name: Build
-        run: dotnet build Gruby.sln -c Release
+        run: dotnet build Gruby.sln -c Release -p:Version=${{ env.GRUBY_VERSION }}
+
+      - name: Unit tests
+        run: dotnet test tests/Gruby.Core.Tests -c Release --no-build
+
       - name: Publish single-file exe
-        run: dotnet publish src/Gruby.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
+        run: >
+          dotnet publish src/Gruby.App -c Release -r win-x64 --self-contained
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+          -p:DebugType=none -p:GenerateDocumentationFile=false -p:SatelliteResourceLanguages=en
+          -p:Version=${{ env.GRUBY_VERSION }} -p:GrubyEmbedApiKey= -o publish
+
+      - name: Make sure no API key is inside
+        shell: pwsh
+        run: |
+          $gen = Get-ChildItem -Recurse -Filter EmbeddedKey.g.cs src/Gruby.App/obj | Select-Object -First 1
+          if ($gen -and (Get-Content $gen.FullName -Raw) -match 'Present = true') { throw "An API key was embedded. Refusing to publish." }
+          if (Select-String -Path publish/Gruby.exe -Pattern 'AIza[0-9A-Za-z_\-]{20,}' -Quiet) { throw "API key pattern found in Gruby.exe" }
+          "No key embedded."
+
       - name: Build installer
         run: |
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\Gruby.iss
+
+      - name: Collect release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item artifacts/GrubySetup-*.exe dist/
+          Copy-Item publish/Gruby.exe "dist/Gruby-portable-$env:GRUBY_VERSION.exe"
+          Get-ChildItem dist | ForEach-Object { "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+
       - uses: actions/upload-artifact@v4
         with:
           name: Gruby-windows
-          path: |
-            publish/Gruby.exe
-            artifacts/GrubySetup-*.exe
+          path: dist/*
+
+      - name: Publish GitHub Release (main only)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v$env:GRUBY_VERSION"
+          $msg = (git log -1 --pretty=%s)
+          $notes = @"
+          **Gruby $env:GRUBY_VERSION**, built automatically from ``$($env:GITHUB_SHA.Substring(0,7))``: $msg
+
+          - **GrubySetup-$env:GRUBY_VERSION.exe**: recommended installer (per-user, no admin needed).
+          - **Gruby-portable-$env:GRUBY_VERSION.exe**: single file, run it from anywhere (it offers to install itself).
+
+          No API key is included. Paste your own free Gemini key in Settings on first launch.
+          "@
+          gh release create $tag (Get-ChildItem dist/*).FullName --title "Gruby $env:GRUBY_VERSION" --notes $notes --latest

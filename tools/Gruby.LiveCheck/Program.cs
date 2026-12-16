@@ -93,7 +93,45 @@ try
     {
         var said = await Say("Take a look at my screen. What's the window title and what does the green button say?");
         bool sawIt = said.Contains("shopping", StringComparison.OrdinalIgnoreCase) && said.Contains("save", StringComparison.OrdinalIgnoreCase);
-        Report("live.observe_screen", sawIt && host.Tools.AuditLog().Any(a => a.Tool == "observe_screen" && a.Ok), said);
+        Report("live.look", sawIt && host.Tools.AuditLog().Any(a => a.Tool == "look" && a.Ok), said);
+    }
+
+    if (which is "video")
+    {
+        // Screen "video": frames pushed via realtimeInput.video, no tool call.
+        await brain.ActivateAsync("test: video");
+        var jpeg = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "fixtures", "fake_screen.jpg"));
+        for (int i = 0; i < 2; i++) { Console.WriteLine($"   video frame sent: {await brain.SendVideoFrameAsync(jpeg)}"); await Task.Delay(700); }
+        var before = host.Tools.AuditLog().Count;
+        var said = await Say("Don't use any tools. From the live screen video you're receiving, what's the window title and what does the green button say?");
+        bool sawIt = said.Contains("shopping", StringComparison.OrdinalIgnoreCase) && said.Contains("save", StringComparison.OrdinalIgnoreCase);
+        var toolsUsed = host.Tools.AuditLog().Skip(before).Select(a => a.Tool).ToList();
+        Report("live.video_frames", sawIt && toolsUsed.Count == 0, $"{said} | tools used: {string.Join(",", toolsUsed)}; turn cost {host.Usage.LastLivePromptTokens(host.ResolvedLiveModel ?? ""):N0} tokens");
+        await brain.DeactivateAsync("test: end video");
+    }
+
+    if (which is "ambient")
+    {
+        // Proactive: no user speech; Gruby gets a frame + ambient nudge and may chime in (or stay silent).
+        await brain.ActivateAsync("test: ambient");
+        await Task.Delay(1500);
+        var jpeg = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "fixtures", "fake_screen.jpg"));
+        for (int round = 1; round <= 2; round++)
+        {
+            while (turnDone.CurrentCount > 0) turnDone.Wait(0);
+            lock (grubySaid) grubySaid.Clear();
+            await brain.SendVideoFrameAsync(jpeg);
+            var sent = await brain.SendAmbientAsync(Gruby.Core.Orchestration.ScreenWatcher.AmbientNudge);
+            await turnDone.WaitAsync(TimeSpan.FromSeconds(20));
+            await Task.Delay(2500);
+            string said; lock (grubySaid) said = grubySaid.ToString();
+            Console.WriteLine($"   ambient round {round}: sent={sent} said=\"{said}\" tokens={host.Usage.LastLivePromptTokens(host.ResolvedLiveModel ?? ""):N0}");
+            if (round == 1) Report("live.ambient_chime_in", sent, said.Length == 0 ? "(stayed silent)" : said);
+            await Task.Delay(26000); // let QuietFor build up again
+        }
+        var r = await Say("hey can you fix this bug real quick");
+        Report("live.persona_roast", r.Length > 0, r);
+        await brain.DeactivateAsync("test: end ambient");
     }
 
     if (which is "all" or "chat")
@@ -168,7 +206,7 @@ try
 
     if (which is "all" or "worker-image")
     {
-        var t = host.Tasks.Create("Read the screen", "Use observe_screen to look at the screen. Then call finish_task with success=true and a summary " +
+        var t = host.Tasks.Create("Read the screen", "Use the look tool to look at the screen. Then call finish_task with success=true and a summary " +
             "that states the exact window title text and the label on the green button.", workingDirectory: paths.DefaultWorkspace);
         var sw = Stopwatch.StartNew();
         AgentTask? r = null;

@@ -68,11 +68,14 @@ public partial class App : System.Windows.Application
             ConfirmationBroker = broker,
             Microphone = new WasapiMicrophone(),
             Speaker = new WasapiSpeaker(),
-            WakeWord = PickWakeWord(),
+            WakeWord = new Gruby.Core.Audio.CompositeWakeWordDetector(
+                WakeEngine = new Gruby.Core.Audio.TemplateWakeWordDetector(Path.Combine(paths.LocalDir, "wakeword")), PickWakeWord()),
             Screen = screen, Input = input, Windows = windows, Apps = apps,
             System = new WindowsSystemControl(),
             Uia = new UiaAutomation(input),
             UserActivity = _activity,
+            Clipboard = new StaClipboard(),
+            Cursor = new GhostCursor(Dispatcher),
             EmbeddedApiKey = EmbeddedKey.Get,
         });
         var host = _host;
@@ -115,9 +118,14 @@ public partial class App : System.Windows.Application
             while (_showEvent.WaitOne()) Dispatcher.BeginInvoke(() => OpenDashboard(null));
         }) { IsBackground = true, Name = "gruby-show" }.Start();
 
-        if (!background) OpenDashboard(host.GetApiKey() is null ? "settings" : "chat");
+        bool needsWakeTraining = host.Settings.Current.WakeWordEnabled && WakeEngine is { IsAvailable: false } && host.Platform.WakeWord?.IsAvailable != true;
+        if (needsWakeTraining) _tray.Balloon("Gruby", "Teach me your “Hey Gruby” (20 s, offline): Settings → Wake word.");
+        if (!background) OpenDashboard(host.GetApiKey() is null || needsWakeTraining ? "settings" : "chat");
         else if (host.GetApiKey() is null) _tray.Balloon("Gruby", "Add your Gemini API key: open Gruby from the Start menu.");
     }
+
+    /// <summary>Gruby's own, trainable wake-word engine (runs alongside the Windows recognizer).</summary>
+    public static Gruby.Core.Audio.TemplateWakeWordDetector? WakeEngine { get; private set; }
 
     /// <summary>Classic SAPI first (works on English Windows); else the modern engine that uses the Language.Speech pack.</summary>
     private static Gruby.Core.Platform.IWakeWordDetector PickWakeWord()

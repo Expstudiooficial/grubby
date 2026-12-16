@@ -35,7 +35,7 @@
 
   <!--
     Optional build-time API key (never committed). Provide it with the GRUBY_EMBED_API_KEY environment
-    variable or -p:GrubyEmbedApiKey=... ; CI passes a repository secret. The key is XOR-masked in the
+    variable or -p:GrubyEmbedApiKey=... ; public CI builds embed NO key. The key is XOR-masked in the
     binary: that is obfuscation against casual string scraping, NOT protection. A key the user enters in
     Settings (stored with Windows DPAPI) always takes precedence.
   -->

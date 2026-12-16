@@ -357,12 +357,30 @@ public partial class DashboardWindow : Window
         Header(p, "Conversation");
         Combo(p, "Chats", new[] { "One ongoing chat (recommended)", "New chat each time" }, e.ChatMode == ChatMode.OneChat ? "One ongoing chat (recommended)" : "New chat each time",
             v => e.ChatMode = v.StartsWith("One") ? ChatMode.OneChat : ChatMode.NewChatEachTime);
-        Number(p, "End conversation after silence (s)", e.SessionIdleTimeoutSeconds, v => e.SessionIdleTimeoutSeconds = v);
+        Check(p, "After “Hey Gruby”, keep listening until I say “Gruby, stop listening” (or press Stop)", e.StayListening, v => e.StayListening = v);
+        Number(p, "…otherwise end after silence (s)", e.SessionIdleTimeoutSeconds, v => e.SessionIdleTimeoutSeconds = v);
+        Check(p, "Save tokens: only send audio while I'm actually talking", e.SaveTokensWhenSilent, v => e.SaveTokensWhenSilent = v);
+        Check(p, "Let Gruby chime in on his own (quips, tips, roasts) when it's quiet", e.ProactiveComments, v => e.ProactiveComments = v);
+        Number(p, "…at most once every (s)", e.ProactiveIntervalSeconds, v => e.ProactiveIntervalSeconds = v);
         Check(p, "Speak up when a background task finishes", e.AnnounceTaskCompletion, v => e.AnnounceTaskCompletion = v);
         Check(p, "Keep a running summary of the chat (one small Flash-Lite call per conversation)", e.SummarizeSessions, v => e.SummarizeSessions = v);
 
         Header(p, "Wake word & audio");
         Check(p, "Listen for “Hey Gruby” (recognized on this PC; no audio leaves it before activation)", e.WakeWordEnabled, v => e.WakeWordEnabled = v);
+        var engine = App.WakeEngine;
+        Hint(p, engine?.IsAvailable == true
+            ? "Gruby's built-in wake engine knows your voice ✓ (Windows' recognizer also listens, if installed)."
+            : "Wake word not working? Teach Gruby your voice: ~20 seconds, fully offline, works in any language or accent.");
+        var train = new Button { Content = engine?.IsAvailable == true ? "Retrain / test my “Hey Gruby”" : "Teach Gruby my voice", Style = (Style)Application.Current.FindResource("AccentButton"),
+            HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 6) };
+        train.Click += (_, _) =>
+        {
+            if (engine is null) return;
+            var w = new WakeTrainingWindow(_host, engine) { Owner = this };
+            w.Closed += (_, _) => BuildSettings();
+            w.ShowDialog();
+        };
+        p.Children.Add(train);
         Slider(p, "Wake sensitivity", 0, 1, e.WakeWordSensitivity, v => e.WakeWordSensitivity = v);
         var mics = _host.Platform.Microphone?.Devices() ?? Array.Empty<Gruby.Core.Platform.AudioDevice>();
         Combo(p, "Microphone", new[] { "System default" }.Concat(mics.Select(m => m.Name)).ToArray(),
@@ -387,6 +405,8 @@ public partial class DashboardWindow : Window
         Combo(p, "Auto-approve up to", new[] { "Safe", "Low", "Medium" }, e.AutoApproveUpTo.ToString(), v => e.AutoApproveUpTo = Enum.Parse<RiskLevel>(v));
         Hint(p, "High-risk actions (deleting outside the workspace, installs, sending messages…) always ask on screen.");
         Check(p, "Let Gruby look at the screen", e.ScreenObservationEnabled, v => e.ScreenObservationEnabled = v);
+        Check(p, "Screen video: while Gruby listens, stream changed frames of my screen to him (or say “watch my screen”)", e.ScreenVideo, v => e.ScreenVideo = v);
+        Check(p, "Show Gruby's ghost cursor when he moves/clicks (your own pointer is handed right back)", e.GhostCursor, v => e.GhostCursor = v);
         Check(p, "Let Gruby control mouse & keyboard", e.AllowDesktopControl, v => e.AllowDesktopControl = v);
         Check(p, "Allow terminal commands", e.AllowTerminal, v => e.AllowTerminal = v);
         Check(p, "Allow fetching web pages", e.AllowNetworkFetch, v => e.AllowNetworkFetch = v);

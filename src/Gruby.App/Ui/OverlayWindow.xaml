@@ -23,6 +23,22 @@
           </RadialGradientBrush>
         </Ellipse.Fill>
       </Ellipse>
+      <!-- sound waves (listening / speaking) -->
+      <Ellipse x:Name="Wave1" Width="62" Height="62" StrokeThickness="2" Opacity="0" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
+        <Ellipse.Stroke><SolidColorBrush x:Name="Wave1Brush" Color="#8B7CFF"/></Ellipse.Stroke>
+        <Ellipse.RenderTransform><ScaleTransform x:Name="Wave1Scale"/></Ellipse.RenderTransform>
+      </Ellipse>
+      <Ellipse x:Name="Wave2" Width="62" Height="62" StrokeThickness="2" Opacity="0" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
+        <Ellipse.Stroke><SolidColorBrush x:Name="Wave2Brush" Color="#8B7CFF"/></Ellipse.Stroke>
+        <Ellipse.RenderTransform><ScaleTransform x:Name="Wave2Scale"/></Ellipse.RenderTransform>
+      </Ellipse>
+      <!-- orbiting sparks (thinking / connecting) -->
+      <Canvas x:Name="Orbit" Width="84" Height="84" Opacity="0" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
+        <Canvas.RenderTransform><RotateTransform x:Name="OrbitSpin"/></Canvas.RenderTransform>
+        <Ellipse Canvas.Left="39" Canvas.Top="0" Width="7" Height="7" Fill="White" Opacity="0.95"/>
+        <Ellipse Canvas.Left="72" Canvas.Top="55" Width="5" Height="5" Fill="#FF7AD9" Opacity="0.9"/>
+        <Ellipse Canvas.Left="6" Canvas.Top="58" Width="4" Height="4" Fill="#7AE1FF" Opacity="0.9"/>
+      </Canvas>
       <Grid x:Name="Body" Width="62" Height="62" RenderTransformOrigin="0.5,0.5">
         <Grid.RenderTransform>
           <ScaleTransform x:Name="BodyScale" ScaleX="1" ScaleY="1"/>
@@ -51,14 +67,23 @@
               <Ellipse.RenderTransform><TranslateTransform x:Name="PupilRMove"/></Ellipse.RenderTransform>
             </Ellipse>
           </Grid>
-          <Path x:Name="Mouth" Stroke="#191428" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                Data="M 22,40 Q 31,47 40,40"/>
+          <Path x:Name="Mouth" Stroke="#191428" Fill="#3A1F3D" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                StrokeLineJoin="Round" Data="M 22,40 Q 31,47 40,40 Q 31,47 22,40 Z"/>
+          <Ellipse x:Name="CheekL" Canvas.Left="10" Canvas.Top="36" Width="8" Height="5" Fill="#FF7AB8" Opacity="0"/>
+          <Ellipse x:Name="CheekR" Canvas.Left="44" Canvas.Top="36" Width="8" Height="5" Fill="#FF7AB8" Opacity="0"/>
         </Canvas>
       </Grid>
       <!-- mic-live dot: visible whenever audio is being streamed to Gemini -->
       <Border x:Name="LiveDot" Width="14" Height="14" CornerRadius="7" Background="#F06A6A" BorderBrush="White" BorderThickness="2"
               HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,6,0" Visibility="Collapsed"
               ToolTip="Microphone is live: audio is being sent to Gemini"/>
+      <!-- screen-video badge: Gruby is watching the screen -->
+      <Border x:Name="EyeBadge" Width="20" Height="20" CornerRadius="10" Background="#2A2539" BorderBrush="#FF7AD9" BorderThickness="1.5"
+              HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="4,0,0,4" Visibility="Collapsed"
+              ToolTip="Screen video is on: Gruby sees changed frames of your screen while he listens">
+        <TextBlock Text="&#xE7B3;" FontFamily="{StaticResource IconFont}" FontSize="10" Foreground="White"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
       <Border x:Name="MutedBadge" Width="20" Height="20" CornerRadius="10" Background="#2A2539" BorderBrush="White" BorderThickness="1"
               HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,4,4" Visibility="Collapsed" ToolTip="Microphone muted">
         <TextBlock Text="&#xEC54;" FontFamily="{StaticResource IconFont}" FontSize="10" Foreground="White"

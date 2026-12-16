@@ -32,6 +32,7 @@ public partial class OverlayWindow : Window
     private DateTime _nextBlink = DateTime.Now.AddSeconds(3);
     private float _micLevel;
     private TimeSpan _lastRender;
+    private double _popT = -1, _eyeFlash, _wavePhase, _mouthOpen, _lookX, _lookY;
 
     public OverlayWindow(GrubyHost host, Action<string?> openDashboard)
     {
@@ -56,6 +57,8 @@ public partial class OverlayWindow : Window
         brain.GrubyTranscript += t => Ui(() => ShowLine(GrubyLine, t));
         brain.NoticeRaised += n => Ui(() => OnNotice(n));
         brain.MicLevel += l => _micLevel = l;
+        brain.ActiveChanged += on => Ui(() => { if (on) _popT = 0; });
+        host.ScreenWatcher.FrameSent += () => Ui(() => _eyeFlash = 1);
         host.Tasks.TaskChanged += _ => Ui(RefreshTasks);
         host.Desktop.ScreenShared += who => Ui(() => ShowIndicator("\U0001F441  Gruby looked at your screen" + (who.StartsWith("task:") ? $" (background {who[5..]})" : ""), 3));
         host.Lease.OwnerChanged += owner => Ui(() =>
@@ -116,7 +119,7 @@ public partial class OverlayWindow : Window
         {
             BrainState.Dormant => ("Gruby", _host.Brain.MicMuted ? "Microphone muted" : WakeHint()),
             BrainState.Connecting => ("Waking up…", "Connecting to Gemini"),
-            BrainState.Listening => ("Listening", "Go ahead, I'm all ears"),
+            BrainState.Listening => ("Listening", _host.Settings.Current.StayListening ? "All ears · say “stop listening” when done" : "Go ahead, I'm all ears"),
             BrainState.Thinking => ("Thinking…", "Give me a sec"),
             BrainState.Speaking => ("Gruby", "Speaking · just talk to interrupt"),
             _ => ("Uh-oh", "Something went wrong — see the notice below"),
@@ -125,6 +128,8 @@ public partial class OverlayWindow : Window
         SubStatusText.Text = sub;
         LiveDot.Visibility = _host.Brain.IsActive && !_host.Brain.MicMuted ? Visibility.Visible : Visibility.Collapsed;
         MutedBadge.Visibility = _host.Brain.MicMuted ? Visibility.Visible : Visibility.Collapsed;
+        EyeBadge.Visibility = _host.Brain.IsActive && _host.Settings.Current.ScreenVideo && _host.Settings.Current.ScreenObservationEnabled
+            ? Visibility.Visible : Visibility.Collapsed;
         MicButton.Content = _host.Brain.MicMuted ? "" : "";
         if (s == BrainState.Dormant) _dormantSince = DateTimeOffset.Now;
         else Reveal();
@@ -352,8 +357,37 @@ public partial class OverlayWindow : Window
         double breathe = reduced ? 0 : (state == BrainState.Dormant ? 0.015 : 0.025) * Math.Sin(_t * 2.2);
         double thinkingPulse = !reduced && state == BrainState.Thinking ? 0.04 * Math.Sin(_t * 7) : 0;
         _scale = 1 + (reduced ? 0 : _level * 0.22) + breathe + thinkingPulse;
-        BodyScale.ScaleX = BodyScale.ScaleY = _scale;
-        Glow.Opacity = 0.25 + (reduced ? 0.1 : _level * 0.6);
+        // wake-up "pop": squash & stretch bounce
+        double sx = _scale, sy = _scale;
+        if (_popT >= 0 && !reduced)
+        {
+            _popT += dt;
+            double p = _popT / 0.55;
+            if (p >= 1) _popT = -1;
+            else { double w = Math.Sin(p * Math.PI * 3) * (1 - p) * 0.22; sx += w; sy -= w; }
+        }
+        BodyScale.ScaleX = sx; BodyScale.ScaleY = sy;
+        Glow.Opacity = 0.25 + (reduced ? 0.1 : _level * 0.6) + _eyeFlash * 0.4;
+
+        // sound waves ripple out while listening/speaking, faster and brighter with louder audio
+        bool waves = !reduced && state is BrainState.Listening or BrainState.Speaking;
+        _wavePhase = (_wavePhase + dt * (0.55 + _level * 1.6)) % 1;
+        SetWave(Wave1, Wave1Scale, Wave1Brush, waves, _wavePhase);
+        SetWave(Wave2, Wave2Scale, Wave2Brush, waves, (_wavePhase + 0.5) % 1);
+
+        // orbiting sparks while thinking/connecting
+        bool orbit = state is BrainState.Thinking or BrainState.Connecting;
+        Orbit.Opacity += ((orbit ? 1 : 0) - Orbit.Opacity) * Math.Min(1, dt * 6);
+        if (!reduced && Orbit.Opacity > 0.01) OrbitSpin.Angle = (OrbitSpin.Angle + dt * (state == BrainState.Connecting ? 260 : 170)) % 360;
+
+        // mouth: talks with the speaker level, grins when idle
+        double mouthTarget = state == BrainState.Speaking ? Math.Min(1, (_host.Platform.Speaker?.CurrentLevel ?? 0) * 9) : 0;
+        _mouthOpen += (mouthTarget - _mouthOpen) * Math.Min(1, dt * 18);
+        double lower = 46 + _mouthOpen * 8, upper = state == BrainState.Speaking ? 42 - _mouthOpen * 2 : lower;
+        Mouth.Data = Geometry.Parse(FormattableString.Invariant($"M 22,40 Q 31,{lower:0.0} 40,40 Q 31,{upper:0.0} 22,40 Z"));
+        double blush = state == BrainState.Speaking ? 0.55 : _eyeFlash * 0.6;
+        CheekL.Opacity = CheekR.Opacity = CheekL.Opacity + (blush - CheekL.Opacity) * Math.Min(1, dt * 5);
+        _eyeFlash = Math.Max(0, _eyeFlash - dt * 1.5);
 
         // eyes: sleepy when dormant, blink now and then
         double open = state == BrainState.Dormant ? 0.35 : 1;
@@ -371,12 +405,33 @@ public partial class OverlayWindow : Window
         }
         EyeLScale.ScaleY = EyeRScale.ScaleY = Math.Max(0.08, _eyeOpen * blink);
 
-        // pupils: wander while thinking, look up-left while listening, centred otherwise
+        // pupils: wander while thinking, otherwise follow your mouse pointer around the screen
         double px = 0, py = 0;
         if (!reduced && state == BrainState.Thinking) { px = 1.8 * Math.Cos(_t * 3); py = 1.6 * Math.Sin(_t * 3); }
-        else if (state == BrainState.Listening) { px = -1; py = -1.5; }
-        PupilLMove.X = PupilRMove.X = px;
-        PupilLMove.Y = PupilRMove.Y = py + 2.5;
+        else if (!reduced)
+        {
+            var mouse = System.Windows.Forms.Control.MousePosition;
+            try
+            {
+                var c = Orb.PointToScreen(new Point(Orb.ActualWidth / 2, Orb.ActualHeight / 2));
+                double dx = mouse.X - c.X, dy = mouse.Y - c.Y, len = Math.Max(1, Math.Sqrt(dx * dx + dy * dy));
+                double reach = Math.Min(1, len / 300);
+                px = dx / len * 2.2 * reach; py = dy / len * 2.6 * reach;
+            }
+            catch (InvalidOperationException) { }
+        }
+        _lookX += (px - _lookX) * Math.Min(1, dt * 10);
+        _lookY += (py - _lookY) * Math.Min(1, dt * 10);
+        PupilLMove.X = PupilRMove.X = _lookX;
+        PupilLMove.Y = PupilRMove.Y = _lookY + 2.5;
+    }
+
+    private void SetWave(System.Windows.Shapes.Ellipse e, ScaleTransform st, SolidColorBrush b, bool on, double phase)
+    {
+        if (!on) { e.Opacity = Math.Max(0, e.Opacity - 0.08); return; }
+        st.ScaleX = st.ScaleY = 1 + phase * 0.42;
+        e.Opacity = (1 - phase) * (0.25 + _level * 0.6);
+        b.Color = _bodyColor;
     }
 
     private static Color Lerp(Color a, Color b, double t) => Color.FromRgb(

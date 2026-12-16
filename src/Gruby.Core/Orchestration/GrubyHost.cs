@@ -30,6 +30,8 @@ public sealed class PlatformServices
     public ISystemControl? System { get; init; }
     public IUiAutomation? Uia { get; init; }
     public IUserActivityMonitor? UserActivity { get; init; }
+    public IClipboard? Clipboard { get; init; }
+    public IAgentCursor? Cursor { get; init; }
     /// <summary>Build-time embedded key (optional). The user's own key in the secret store always wins.</summary>
     public Func<string?> EmbeddedApiKey { get; init; } = () => null;
     public Func<ILiveTransport>? LiveTransportFactory { get; init; }
@@ -102,7 +104,7 @@ public sealed class GrubyHost : IAsyncDisposable
         Desktop = new DesktopContext
         {
             Screen = platform.Screen, Input = platform.Input, Windows = platform.Windows, Apps = platform.Apps,
-            System = platform.System, Uia = platform.Uia, Lease = Lease, Settings = () => Settings.Current, Ledger = Ledger,
+            System = platform.System, Uia = platform.Uia, Clipboard = platform.Clipboard, Cursor = platform.Cursor, Lease = Lease, Settings = () => Settings.Current, Ledger = Ledger,
         };
         Tools.RegisterAll(FileTools.Create(guard, Backups, () => paths.DefaultWorkspace));
         Tools.Register(TerminalTool.Create(() => paths.DefaultWorkspace, () => Settings.Current.AllowTerminal));
@@ -129,7 +131,31 @@ public sealed class GrubyHost : IAsyncDisposable
             platform.Microphone, platform.Speaker, platform.WakeWord, platform.Input, platform.LiveTransportFactory, Ledger,
             SummarizeAsync);
         Brain.AttachSpeakerEvents();
+        Tools.Register(new ToolDefinition
+        {
+            Name = "stop_listening",
+            Description = "User asked you to stop listening / go to sleep. Say a very short goodbye; you'll stop after it and wait for \"Hey Gruby\".",
+            Audience = ToolAudience.Live,
+            Handler = (a, ctx) => { Brain.StopListeningAfterReply(); return Task.FromResult(ToolResult.Success("ok")); },
+        });
+        Tools.Register(new ToolDefinition
+        {
+            Name = "watch_screen",
+            Description = "Turn live screen video on/off (user asked you to watch / stop watching their screen). on=true|false.",
+            Audience = ToolAudience.Live,
+            Parameters = Schema.Object().Bool("on", "true to start watching, false to stop", required: true).Build(),
+            Handler = (a, ctx) =>
+            {
+                bool on = a.Bool("on", true);
+                if (on && !Settings.Current.ScreenObservationEnabled) return Task.FromResult(ToolResult.Fail("Screen viewing is turned off in Gruby's settings."));
+                Settings.Update(x => x.ScreenVideo = on);
+                return Task.FromResult(ToolResult.Success(on ? "watching (frames arrive in your video feed)" : "stopped watching"));
+            },
+        });
+        ScreenWatcher = new ScreenWatcher(Brain, Desktop, () => Settings.Current);
     }
+
+    public ScreenWatcher ScreenWatcher { get; }
 
     private static readonly System.Text.Json.JsonSerializerOptions UsageJson = new() { IncludeFields = true };
 
@@ -230,6 +256,7 @@ public sealed class GrubyHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        ScreenWatcher.Dispose();
         try { await Brain.DisposeAsync(); } catch { }
         Tasks.Dispose();
         Database.Dispose();

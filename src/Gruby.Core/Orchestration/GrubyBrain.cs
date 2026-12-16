@@ -65,6 +65,14 @@ public sealed class GrubyBrain : IAsyncDisposable
     private bool _active;
     private bool _awaitingResponse;
     private DateTimeOffset _lastTpmWarning;
+    private DateTimeOffset _stateSince = DateTimeOffset.Now;
+    private DateTimeOffset _lastAudioSent = DateTimeOffset.Now;
+    private DateTimeOffset _lastVoiceFrame = DateTimeOffset.MinValue;
+    private bool _micStreaming;                      // currently forwarding mic audio to Live
+    private readonly Queue<byte[]> _preRoll = new(); // last ~400 ms of mic audio while gated
+    private const int PreRollFrames = 20;            // 20 x 20 ms
+    private const double StreamHangoverMs = 900;
+    private volatile bool _stopAfterSpeech;          // stop_listening: go dormant once the goodbye has played
 
     public BrainState State { get; private set; } = BrainState.Dormant;
     public bool IsActive => _active;
@@ -122,6 +130,7 @@ public sealed class GrubyBrain : IAsyncDisposable
         }
         if (_wake is not null) _wake.WakeWordDetected += conf =>
         {
+            if (WakeTestMode) { try { WakeTestHit?.Invoke(conf); } catch { } return; }
             Log.Info("wake", $"Wake word detected (confidence {conf:0.00})");
             Metrics.Mark("wake");
             _ = ActivateAsync("wake word");
@@ -260,6 +269,9 @@ public sealed class GrubyBrain : IAsyncDisposable
         if (_session is not null) await _session.StopAsync().ConfigureAwait(false);
         _speaker?.Clear();
         _vad.Reset();
+        _micStreaming = false;
+        _preRoll.Clear();
+        _stopAfterSpeech = false;
         FlushTurn();
         ActiveChanged?.Invoke(false);
         SetState(BrainState.Dormant);
@@ -291,14 +303,73 @@ public sealed class GrubyBrain : IAsyncDisposable
         try
         {
             if (!_active) return;
-            var timeout = TimeSpan.FromSeconds(_settings().SessionIdleTimeoutSeconds);
-            bool busy = State is BrainState.Speaking or BrainState.Thinking or BrainState.Connecting || _pendingCalls.Count > 0 ||
-                        _vad.IsSpeaking || (_speaker?.IsPlaying ?? false);
+            var s = _settings();
+            bool playing = _speaker?.IsPlaying ?? false;
+
+            if (_stopAfterSpeech && !playing && State != BrainState.Speaking && _pendingCalls.IsEmpty)
+            {
+                _stopAfterSpeech = false;
+                _ = DeactivateAsync("user asked to stop listening");
+                return;
+            }
+
+            // Watchdog: never sit in "thinking" when nothing is actually happening (e.g. a noise was taken for speech).
+            if (State == BrainState.Thinking && _pendingCalls.IsEmpty && !playing && DateTimeOffset.Now - _stateSince > TimeSpan.FromSeconds(12))
+            {
+                Log.Info("brain", "Thinking watchdog: no reply, back to listening");
+                _awaitingResponse = false;
+                SetState(BrainState.Listening);
+            }
+
+            // Keep a gated (silent) session alive: the server drops clients that send nothing for ~2 minutes.
+            var session = _session;
+            if (session?.IsConnected == true && !_micStreaming && DateTimeOffset.Now - _lastAudioSent > TimeSpan.FromSeconds(75))
+            {
+                _lastAudioSent = DateTimeOffset.Now;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await session.SendAudioAsync(new byte[3200]).ConfigureAwait(false); // 100 ms of silence
+                        await session.SendAudioStreamEndAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception ex) { Log.Warn("brain", "Keep-alive failed: " + ex.Message); }
+                });
+            }
+
+            if (s.StayListening) return;
+            var timeout = TimeSpan.FromSeconds(s.SessionIdleTimeoutSeconds);
+            bool busy = State is BrainState.Speaking or BrainState.Thinking or BrainState.Connecting || !_pendingCalls.IsEmpty ||
+                        _vad.IsSpeaking || playing;
             if (busy) { _lastActivity = DateTimeOffset.Now; return; }
             if (DateTimeOffset.Now - _lastActivity > timeout) _ = DeactivateAsync("idle");
         }
         catch (Exception ex) { Log.Error("brain", "Idle tick failed", ex); }
     }
+
+    /// <summary>While true (wake-word training/test dialog), detections raise <see cref="WakeTestHit"/> instead of activating.</summary>
+    public bool WakeTestMode { get; set; }
+    public event Action<double>? WakeTestHit;
+
+    /// <summary>Re-evaluate microphone + wake detector after training or settings changes.</summary>
+    public void RefreshWakeWord()
+    {
+        if (_wake is not null) _wake.Sensitivity = _settings().WakeWordSensitivity;
+        EnsureMicState();
+        if (_wake is null || _active) return;
+        _wake.Stop();
+        if (_settings().WakeWordEnabled && _wake.IsAvailable && !MicMuted) _wake.Start();
+    }
+
+    /// <summary>Push one screen frame into the live conversation (screen "video" mode).</summary>
+    public Task<bool> SendVideoFrameAsync(byte[] jpeg)
+    {
+        var session = _session;
+        return _active && session?.IsConnected == true ? session.SendVideoFrameAsync(jpeg) : Task.FromResult(false);
+    }
+
+    /// <summary>Called by the stop_listening tool: finish the current reply, then go back to waiting for "Hey Gruby".</summary>
+    public void StopListeningAfterReply() => _stopAfterSpeech = true;
 
     // ===================================================================== audio
 
@@ -318,7 +389,41 @@ public sealed class GrubyBrain : IAsyncDisposable
         bool speaking = _speaker?.IsPlaying ?? false;
         var forward = _echo.ShouldForward(rms, _speaker?.CurrentLevel ?? 0, speaking);
         // Substitute silence (same duration) when the frame is probably our own voice from the speakers.
-        _ = session.SendAudioAsync(forward ? pcm16k : new byte[pcm16k.Length]);
+        var frame = forward ? pcm16k : new byte[pcm16k.Length];
+
+        if (!_settings().SaveTokensWhenSilent)
+        {
+            _micStreaming = true;
+            _lastAudioSent = DateTimeOffset.Now;
+            _ = session.SendAudioAsync(frame);
+            return;
+        }
+
+        // Token saver: only stream while the user is talking (plus a short pre-roll so first syllables aren't lost),
+        // then tell Gemini the stream paused. Silence otherwise costs ~25 tokens/s and bloats the context.
+        var now = DateTimeOffset.Now;
+        if (_vad.IsSpeaking && forward) _lastVoiceFrame = now;
+        bool want = (now - _lastVoiceFrame).TotalMilliseconds < StreamHangoverMs;
+        if (want)
+        {
+            if (!_micStreaming)
+            {
+                _micStreaming = true;
+                while (_preRoll.TryDequeue(out var pre)) _ = session.SendAudioAsync(pre);
+            }
+            _lastAudioSent = now;
+            _ = session.SendAudioAsync(frame);
+        }
+        else
+        {
+            if (_micStreaming)
+            {
+                _micStreaming = false;
+                _ = session.SendAudioStreamEndAsync();
+            }
+            _preRoll.Enqueue(frame);
+            while (_preRoll.Count > PreRollFrames) _preRoll.Dequeue();
+        }
     }
 
     public void SetMicMuted(bool muted)
@@ -368,6 +473,25 @@ public sealed class GrubyBrain : IAsyncDisposable
         _awaitingResponse = true;
         SetState(BrainState.Thinking);
         await _session.SendTextAsync(text).ConfigureAwait(false);
+    }
+
+    /// <summary>How long nobody (user or Gruby) has said anything in the active conversation.</summary>
+    public TimeSpan QuietFor =>
+        !_active || State != BrainState.Listening || _vad.IsSpeaking || (_speaker?.IsPlaying ?? false) || !_pendingCalls.IsEmpty
+            ? TimeSpan.Zero
+            : DateTimeOffset.Now - (_lastActivity > _stateSince ? _lastActivity : _stateSince);
+
+    /// <summary>
+    /// A note to Gemini that is not from the user (e.g. an ambient "anything worth saying?" nudge).
+    /// Not shown or stored as a user turn. Only sent while the conversation is quiet.
+    /// </summary>
+    public async Task<bool> SendAmbientAsync(string text)
+    {
+        var session = _session;
+        if (!_active || session?.IsConnected != true || QuietFor == TimeSpan.Zero) return false;
+        _lastActivity = DateTimeOffset.Now;
+        await PaceLiveAsync().ConfigureAwait(false);
+        return await session.SendTextAsync(text).ConfigureAwait(false);
     }
 
     // ===================================================================== Live events
@@ -488,7 +612,11 @@ public sealed class GrubyBrain : IAsyncDisposable
 
     private async Task<FunctionResponsePayload> ExecuteAsync(FunctionCall call, string? scheduling, CancellationToken ct)
     {
-        var result = await _tools.InvokeAsync(call.Name, call.Args, ToolCaller.Live, ct, workingDirectory: null).ConfigureAwait(false);
+        // A tool must ALWAYS answer: an unanswered call leaves the model waiting forever ("stuck thinking").
+        ToolResult result;
+        try { result = await _tools.InvokeAsync(call.Name, call.Args, ToolCaller.Live, ct, workingDirectory: null).ConfigureAwait(false); }
+        catch (OperationCanceledException) { result = ToolResult.Fail("Cancelled."); }
+        catch (Exception ex) { Log.Error("brain", $"Tool {call.Name} crashed", ex); result = ToolResult.Fail($"{call.Name} failed: {ex.Message}"); }
         _lastActivity = DateTimeOffset.Now;
         var json = result.ToResponseJson();
         WorkerAgentTrim(json);
@@ -664,6 +792,7 @@ public sealed class GrubyBrain : IAsyncDisposable
     {
         if (State == s) return;
         State = s;
+        _stateSince = DateTimeOffset.Now;
         try { StateChanged?.Invoke(s); } catch (Exception ex) { Log.Error("brain", "StateChanged handler failed", ex); }
     }
 

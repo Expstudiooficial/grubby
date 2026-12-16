@@ -51,8 +51,26 @@ public interface IInputController
     /// <summary>Paste text via clipboard (restores previous clipboard text).</summary>
     void PasteText(string text);
     (int x, int y) CursorPosition();
+    /// <summary>Hold keys down until <see cref="KeyUp"/> (e.g. hold shift while clicking).</summary>
+    void KeyDown(string combo);
+    void KeyUp(string combo);
     /// <summary>Release every modifier key and mouse button (used by the emergency stop).</summary>
     void ReleaseAll();
+}
+
+/// <summary>
+/// Gruby's own on-screen pointer ("ghost cursor"): shows where Gruby is acting, separately from the user's mouse.
+/// Coordinates are physical screen pixels.
+/// </summary>
+public interface IAgentCursor
+{
+    /// <summary>Glide to a point (returns when the animation has arrived).</summary>
+    Task MoveToAsync(int x, int y, CancellationToken ct);
+    /// <summary>Visual click ripple at the current position.</summary>
+    void Pulse(string kind);
+    /// <summary>Short caption next to the cursor ("Scrolling", "Typing…").</summary>
+    void Say(string? caption);
+    void Hide();
 }
 
 public interface IWindowManager

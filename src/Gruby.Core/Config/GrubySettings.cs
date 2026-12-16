@@ -30,7 +30,7 @@ public sealed class GrubySettings
     // --- Voice & personality bounds --------------------------------------------------------
     public string Voice { get; set; } = "Puck";
     public string? LanguageCode { get; set; }
-    public int HumorIntensity { get; set; } = 6;          // 0..10
+    public int HumorIntensity { get; set; } = 8;          // 0..10
     public ProfanityLevel Profanity { get; set; } = ProfanityLevel.Mild;
     public string? UserName { get; set; }
 
@@ -59,6 +59,16 @@ public sealed class GrubySettings
     // --- Session ---------------------------------------------------------------------------------
     /// <summary>Seconds of conversational silence before the Live session is closed to save quota.</summary>
     public int SessionIdleTimeoutSeconds { get; set; } = 30;
+    /// <summary>After "Hey Gruby", keep listening until told to stop ("Gruby, stop listening") or stopped in the app.</summary>
+    public bool StayListening { get; set; } = true;
+    /// <summary>Only stream microphone audio while you're actually talking (with a short pre-roll). Saves a lot of tokens.</summary>
+    public bool SaveTokensWhenSilent { get; set; } = true;
+    /// <summary>While Gruby is listening, stream your screen to him like a low-fps video (only changed frames).</summary>
+    public bool ScreenVideo { get; set; } = false;
+    public double ScreenVideoIntervalSeconds { get; set; } = 2.0;
+    /// <summary>Let Gruby chime in on his own (a quip, a tip, a roast) when things go quiet.</summary>
+    public bool ProactiveComments { get; set; } = true;
+    public int ProactiveIntervalSeconds { get; set; } = 45;
     public bool AnnounceTaskCompletion { get; set; } = true;
 
     // --- Chat continuity & token economy -----------------------------------------------------------
@@ -93,6 +103,8 @@ public sealed class GrubySettings
     public List<string> WorkspaceRoots { get; set; } = new();
     public bool AllowTerminal { get; set; } = true;
     public bool AllowDesktopControl { get; set; } = true;
+    /// <summary>Gruby uses its own animated pointer and gives the real mouse straight back after each action.</summary>
+    public bool GhostCursor { get; set; } = true;
     public bool AllowNetworkFetch { get; set; } = true;
     public List<string> BlockedApplications { get; set; } = new();
 
@@ -113,11 +125,21 @@ public sealed class GrubySettings
     public GrubySettings Clone() =>
         JsonSerializer.Deserialize<GrubySettings>(JsonSerializer.Serialize(this, SettingsStore.JsonOptions), SettingsStore.JsonOptions)!;
 
+    /// <summary>Settings format version, used to upgrade old defaults once.</summary>
+    public int SchemaVersion { get; set; }
+
     public void Normalize()
     {
+        if (SchemaVersion < 2)
+        {
+            if (HumorIntensity == 6) HumorIntensity = 8; // old default → new, roastier default
+            SchemaVersion = 2;
+        }
         HumorIntensity = Math.Clamp(HumorIntensity, 0, 10);
         WakeWordSensitivity = Math.Clamp(WakeWordSensitivity, 0, 1);
         SessionIdleTimeoutSeconds = Math.Clamp(SessionIdleTimeoutSeconds, 10, 600);
+        ScreenVideoIntervalSeconds = Math.Clamp(ScreenVideoIntervalSeconds, 0.5, 30);
+        ProactiveIntervalSeconds = Math.Clamp(ProactiveIntervalSeconds, 20, 1800);
         ScreenshotMaxWidth = Math.Clamp(ScreenshotMaxWidth, 640, 3840);
         JpegQuality = Math.Clamp(JpegQuality, 30, 95);
         MaxConcurrentTasks = Math.Clamp(MaxConcurrentTasks, 1, 6);
