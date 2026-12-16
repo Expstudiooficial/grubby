@@ -15,12 +15,13 @@ namespace Gruby.Windows.WakeWord;
 /// </summary>
 public sealed class SapiWakeWordDetector : IWakeWordDetector
 {
-    public static readonly string[] WakePhrases = { "hey gruby", "hey grubby", "hey groobie", "hi gruby", "okay gruby", "yo gruby" };
+    public static readonly string[] WakePhrases = { "hey gruby", "hey grubby", "hey groobie", "hi gruby", "okay gruby", "yo gruby", "gruby", "grubby",
+        "hey rubby", "hey grooby", "hey gravy", "hey rugby", "hey groupie", "hey grub", "a gruby", "hey grumpy" };
 
     private static readonly string[] Decoys =
     {
-        "hey google", "okay google", "hey siri", "alexa", "hey cortana", "hey ruby", "hey buddy", "hey bobby", "hey baby", "hey groovy",
-        "hey you", "hey guys", "hello", "hi there", "grab it", "gravy", "rugby", "groupie", "grumpy", "hey robbie", "hey rudy",
+        "hey google", "okay google", "hey siri", "alexa", "hey cortana", "hey bobby", "hey baby",
+        "hey you", "hey guys", "hello", "hi there", "grab it",
         "the", "a", "and", "is", "it", "to", "of", "in", "that", "you", "for", "on", "with", "this", "what", "yes", "no", "okay",
         "right", "so", "well", "like", "just", "now", "then", "there", "here", "good", "great", "thanks", "please", "sorry",
         "one", "two", "three", "time", "today", "tomorrow", "work", "game", "play", "stop", "go", "come", "look", "think", "know",
@@ -39,8 +40,8 @@ public sealed class SapiWakeWordDetector : IWakeWordDetector
     public double Sensitivity { get; set; } = 0.55;
     public bool IsRunning => _engine is not null;
 
-    /// <summary>Confidence needed for a match: 0.90 at sensitivity 0, 0.45 at sensitivity 1.</summary>
-    public static double Threshold(double sensitivity) => 0.90 - 0.45 * Math.Clamp(sensitivity, 0, 1);
+    /// <summary>Confidence needed for a match: 0.70 at sensitivity 0, 0.20 at sensitivity 1 (forgiving: near-misses like "hey groovy" count).</summary>
+    public static double Threshold(double sensitivity) => 0.70 - 0.50 * Math.Clamp(sensitivity, 0, 1);
 
     public SapiWakeWordDetector()
     {

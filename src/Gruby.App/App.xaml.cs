@@ -88,7 +88,7 @@ public partial class App : System.Windows.Application
         _tray = new TrayIcon(host, () => OpenDashboard(null), () => _overlay.Reveal(pin: true, focusInput: true), Quit);
         host.Brain.NoticeRaised += n =>
         {
-            if (n.Kind is NoticeKind.TaskDone or NoticeKind.TaskFailed or NoticeKind.TaskQuestion && !host.Brain.IsActive)
+            if (n.Kind is NoticeKind.TaskDone or NoticeKind.TaskFailed or NoticeKind.TaskQuestion or NoticeKind.Warning or NoticeKind.Error && !host.Brain.IsActive)
                 Dispatcher.BeginInvoke(() => _tray?.Balloon("Gruby", n.Message));
         };
 

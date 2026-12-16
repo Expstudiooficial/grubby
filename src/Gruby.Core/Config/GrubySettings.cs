@@ -36,7 +36,7 @@ public sealed class GrubySettings
 
     // --- Wake word & audio -------------------------------------------------------------------
     public bool WakeWordEnabled { get; set; } = true;
-    public double WakeWordSensitivity { get; set; } = 0.55;  // 0 (strict) .. 1 (eager)
+    public double WakeWordSensitivity { get; set; } = 0.7;  // 0 (strict) .. 1 (eager)
     public string? MicrophoneDeviceId { get; set; }
     public string? OutputDeviceId { get; set; }
     /// <summary>When true the echo gate is disabled (no speaker bleed into the mic).</summary>
