@@ -1,0 +1,479 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Gruby.Core.Config;
+using ThemeMode = Gruby.Core.Config.ThemeMode;
+using Gruby.Core.Diagnostics;
+using Gruby.Core.Memory;
+using Gruby.Core.Orchestration;
+using Gruby.Core.Security;
+using Gruby.Core.Tasks;
+
+namespace Gruby.App.Ui;
+
+public partial class DashboardWindow : Window
+{
+    private readonly GrubyHost _host;
+    private readonly Action _onSettingsSaved;
+    private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromSeconds(2) };
+    private GrubySettings _edit;
+    private bool _loadingChats;
+
+    public DashboardWindow(GrubyHost host, Action onSettingsSaved)
+    {
+        _host = host;
+        _onSettingsSaved = onSettingsSaved;
+        _edit = host.Settings.Current.Clone();
+        InitializeComponent();
+        MemKind.ItemsSource = MemoryStore.Kinds;
+        MemKind.SelectedIndex = 0;
+
+        host.Brain.StateChanged += _ => Ui(UpdateHeader);
+        host.Brain.TurnCompleted += () => Ui(LoadChat);
+        host.Brain.ChatChanged += _ => Ui(LoadChats);
+        host.Memory.Changed += () => Ui(() => { if (MemoryTab.IsSelected) LoadMemories(); });
+        host.Tasks.TaskChanged += _ => Ui(() => { if (TasksTab.IsSelected) LoadTasks(); });
+        Log.EntryWritten += e => Ui(() =>
+        {
+            if (!ActivityTab.IsSelected) return;
+            LogList.Items.Add($"{e.Time:HH:mm:ss} {e.Level,-5} [{e.Category}] {e.Message}");
+            while (LogList.Items.Count > 500) LogList.Items.RemoveAt(0);
+        });
+        Tabs.SelectionChanged += (_, e) => { if (e.Source == Tabs) RefreshSelected(); };
+        _refresh.Tick += (_, _) => { UpdateHeader(); if (UsageTab.IsSelected) LoadUsage(); };
+        _refresh.Start();
+        Loaded += (_, _) => { LoadChats(); BuildSettings(); UpdateHeader(); };
+        SourceInitialized += (_, _) => Gruby.Windows.Windowing.WindowStyles.ExcludeFromCapture(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+    }
+
+    private void Ui(Action a) { if (Dispatcher.CheckAccess()) a(); else Dispatcher.BeginInvoke(a); }
+
+    public void ShowTab(string? which)
+    {
+        if (which is null) return;
+        if (which.StartsWith("tasks")) { TasksTab.IsSelected = true; var id = which.Contains(':') ? which[(which.IndexOf(':') + 1)..] : null;
+            LoadTasks(); if (id is not null) TaskGrid.SelectedItem = TaskGrid.Items.Cast<AgentTask>().FirstOrDefault(t => t.Id == id); }
+        else if (which == "settings") SettingsTab.IsSelected = true;
+        else if (which == "chat") ChatTab.IsSelected = true;
+    }
+
+    private void RefreshSelected()
+    {
+        if (ChatTab.IsSelected) LoadChat();
+        else if (TasksTab.IsSelected) LoadTasks();
+        else if (MemoryTab.IsSelected) LoadMemories();
+        else if (UsageTab.IsSelected) LoadUsage();
+        else if (ActivityTab.IsSelected) LoadActivity();
+    }
+
+    private void UpdateHeader()
+    {
+        var (key, src) = _host.GetApiKeyWithSource();
+        var b = _host.Brain;
+        HeaderStatus.Text = $"{(b.IsActive ? "In a conversation" : b.MicMuted ? "Microphone muted" : "Listening for “Hey Gruby” (nothing is sent until then)")}" +
+                            $" · {(key is null ? "no API key" : "key: " + src)} · live {_host.ResolvedLiveModel ?? _host.Settings.Current.LiveModel}, worker {_host.ResolveWorkerModel()}";
+        TalkButton.Content = b.IsActive ? "End conversation" : "Talk to Gruby";
+    }
+
+    private void Talk_Click(object s, RoutedEventArgs e)
+    {
+        if (_host.Brain.IsActive) _ = _host.Brain.DeactivateAsync("dashboard"); else _ = _host.Brain.ActivateAsync("dashboard");
+    }
+
+    private void Emergency_Click(object s, RoutedEventArgs e) => _host.KillSwitch.Trigger("dashboard button");
+
+    // ================================================================ chat
+
+    private sealed record ChatItem(string Id, string Display);
+    private sealed record ChatBubble(string Meta, string Text, Brush Bubble, HorizontalAlignment Align);
+
+    private void LoadChats()
+    {
+        _loadingChats = true;
+        try
+        {
+            _host.Memory.EnsureChat(_host.Brain.ConversationId);
+            var chats = _host.Memory.ListChats();
+            ChatPicker.ItemsSource = chats.Select(c => new ChatItem(c.Id, $"{c.Title} ({c.Lines})")).ToList();
+            ChatPicker.SelectedItem = ((List<ChatItem>)ChatPicker.ItemsSource).FirstOrDefault(c => c.Id == _host.Brain.ConversationId);
+            ChatPicker.Visibility = chats.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally { _loadingChats = false; }
+        LoadChat();
+    }
+
+    private void LoadChat()
+    {
+        var id = _host.Brain.ConversationId;
+        var chat = _host.Memory.GetChat(id);
+        ChatTitle.Text = chat?.Title ?? "Gruby";
+        ChatHint.Text = _host.Settings.Current.ChatMode == ChatMode.OneChat
+            ? "One ongoing conversation: every “Hey Gruby” continues right here."
+            : "A new chat starts each time you wake Gruby (change in Settings → Conversation).";
+        ChatSummary.Text = string.IsNullOrWhiteSpace(chat?.Summary) ? "(nothing summarized yet)" : chat!.Summary;
+        var user = (Brush)FindResource("PanelAlt");
+        var gruby = new SolidColorBrush(Color.FromArgb(0x40, 0x8B, 0x7C, 0xFF));
+        var lines = _host.Memory.LastLines(id, 400);
+        ChatList.ItemsSource = lines.Select(l => new ChatBubble(
+            $"{(l.Role == "user" ? "You" : "Gruby")} · {l.Time.LocalDateTime:ddd d MMM HH:mm}", l.Text,
+            l.Role == "user" ? user : gruby, l.Role == "user" ? HorizontalAlignment.Right : HorizontalAlignment.Left)).ToList();
+        if (ChatList.Items.Count > 0) ChatList.ScrollIntoView(ChatList.Items[^1]);
+    }
+
+    private async void ChatPicker_SelectionChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (_loadingChats || ChatPicker.SelectedItem is not ChatItem c || c.Id == _host.Brain.ConversationId) return;
+        _host.Settings.Update(x => x.ActiveChatId = c.Id);
+        await _host.Brain.SwitchChatAsync(c.Id);
+        LoadChat();
+    }
+
+    private async void NewChat_Click(object s, RoutedEventArgs e)
+    {
+        var id = GrubyBrain.NewChatId();
+        _host.Memory.EnsureChat(id);
+        _host.Settings.Update(x => x.ActiveChatId = id);
+        await _host.Brain.SwitchChatAsync(id);
+        LoadChats();
+    }
+
+    private void ExportChat_Click(object s, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog { FileName = "gruby-chat.txt", Filter = "Text|*.txt" };
+        if (dlg.ShowDialog(this) != true) return;
+        File.WriteAllLines(dlg.FileName, _host.Memory.Transcript(_host.Brain.ConversationId)
+            .Select(l => $"[{l.Time.LocalDateTime:yyyy-MM-dd HH:mm}] {(l.Role == "user" ? "You" : "Gruby")}: {l.Text}"));
+    }
+
+    private async void ClearChat_Click(object s, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(this, "Delete this chat's history and summary? Long-term memories stay (manage them in Memory).",
+                "Clear chat", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        var id = _host.Brain.ConversationId;
+        _host.Memory.DeleteChat(id);
+        await _host.Brain.SwitchChatAsync(id);
+        LoadChats();
+    }
+
+    private void ChatInput_KeyDown(object s, KeyEventArgs e) { if (e.Key == Key.Enter) { SendChat_Click(s, e); e.Handled = true; } }
+
+    private void SendChat_Click(object s, RoutedEventArgs e)
+    {
+        var t = ChatInput.Text.Trim();
+        if (t.Length == 0) return;
+        ChatInput.Clear();
+        _ = _host.Brain.SendTextAsync(t);
+    }
+
+    // ================================================================ tasks
+
+    private void LoadTasks()
+    {
+        var sel = (TaskGrid.SelectedItem as AgentTask)?.Id;
+        var list = _host.Tasks.List().OrderByDescending(t => t.Created).ToList();
+        TaskGrid.ItemsSource = list;
+        if (sel is not null) TaskGrid.SelectedItem = list.FirstOrDefault(t => t.Id == sel);
+        ShowTask();
+    }
+
+    private void TaskGrid_SelectionChanged(object s, SelectionChangedEventArgs e) => ShowTask();
+
+    private void ShowTask()
+    {
+        if (TaskGrid.SelectedItem is not AgentTask t) { TaskDetail.Text = "Select a task."; return; }
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"{t.Id} · {t.Title}\nStatus: {t.Status} · priority {t.Priority} · model {t.Model}\nSteps {t.Steps} · tokens {t.TokensUsed:N0}/{t.TokenBudget:N0}");
+        if (t.Question is not null) sb.AppendLine($"\n❓ QUESTION: {t.Question}");
+        sb.AppendLine($"\nINSTRUCTIONS\n{t.Instructions}");
+        if (t.ResultSummary is not null) sb.AppendLine($"\nRESULT\n{t.ResultSummary}");
+        if (t.Verification is not null) sb.AppendLine($"\nVERIFICATION\n{t.Verification}");
+        if (t.ChangedFiles.Count > 0) sb.AppendLine("\nCHANGED FILES\n" + string.Join("\n", t.ChangedFiles));
+        if (t.Error is not null) sb.AppendLine($"\nERROR\n{t.Error}");
+        sb.AppendLine("\nPROGRESS");
+        foreach (var p in t.Progress.TakeLast(60)) sb.AppendLine($"{p.Time.LocalDateTime:HH:mm:ss}  {p.Message}");
+        TaskDetail.Text = sb.ToString();
+    }
+
+    private void NewTask_Click(object s, RoutedEventArgs e)
+    {
+        var text = NewTaskInput.Text.Trim();
+        if (text.Length == 0) return;
+        NewTaskInput.Clear();
+        _host.Tasks.Create(text.Length > 60 ? text[..60] + "…" : text, text, workingDirectory: _host.Paths.DefaultWorkspace,
+            tokenBudget: _host.Settings.Current.DefaultTaskTokenBudget);
+        LoadTasks();
+    }
+
+    private void TaskInstruct_Click(object s, RoutedEventArgs e)
+    {
+        if (TaskGrid.SelectedItem is not AgentTask t || TaskInstructInput.Text.Trim().Length == 0) return;
+        _host.Tasks.AddInstruction(t.Id, TaskInstructInput.Text.Trim());
+        TaskInstructInput.Clear();
+    }
+
+    private void TaskCancel_Click(object s, RoutedEventArgs e) { if (TaskGrid.SelectedItem is AgentTask t) _host.Tasks.Cancel(t.Id, "cancelled from dashboard"); }
+    private void TaskResume_Click(object s, RoutedEventArgs e) { if (TaskGrid.SelectedItem is AgentTask t) _host.Tasks.Resume(t.Id); }
+
+    // ================================================================ memory
+
+    private void LoadMemories()
+    {
+        var q = MemSearch.Text.Trim();
+        MemGrid.ItemsSource = q.Length == 0 ? _host.Memory.All() : _host.Memory.Search(q, 100, includePending: true);
+    }
+
+    private void MemSearch_TextChanged(object s, TextChangedEventArgs e) => LoadMemories();
+
+    private IEnumerable<MemoryItem> SelectedMems => MemGrid.SelectedItems.Cast<MemoryItem>().ToList();
+
+    private void MemGrid_SelectionChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (MemGrid.SelectedItem is not MemoryItem m) return;
+        MemContent.Text = m.Content; MemKind.SelectedItem = m.Kind; MemTags.Text = m.Tags;
+    }
+
+    private void MemSave_Click(object s, RoutedEventArgs e)
+    {
+        var content = MemContent.Text.Trim();
+        if (content.Length == 0) return;
+        var kind = MemKind.SelectedItem as string ?? "note";
+        try
+        {
+            if (MemGrid.SelectedItem is MemoryItem m && MemGrid.SelectedItems.Count == 1) _host.Memory.Update(m.Id, content, kind, MemTags.Text.Trim());
+            else _host.Memory.Add(kind, content, MemTags.Text.Trim(), source: "user");
+            MemContent.Clear(); MemTags.Clear(); MemGrid.SelectedItem = null;
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Gruby"); }
+        LoadMemories();
+    }
+
+    private void MemApprove_Click(object s, RoutedEventArgs e) { foreach (var m in SelectedMems) _host.Memory.Approve(m.Id); LoadMemories(); }
+    private void MemDelete_Click(object s, RoutedEventArgs e) { foreach (var m in SelectedMems) _host.Memory.Delete(m.Id); LoadMemories(); }
+
+    private void MemExport_Click(object s, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog { FileName = "gruby-memory.json", Filter = "JSON|*.json" };
+        if (dlg.ShowDialog(this) == true) File.WriteAllText(dlg.FileName, _host.Memory.ExportJson());
+    }
+
+    private void MemDeleteAll_Click(object s, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(this, "Delete ALL memories, conversation summaries and chat history? This cannot be undone.", "Delete everything",
+                MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        _host.Memory.DeleteEverything();
+        LoadMemories(); LoadChats();
+    }
+
+    // ================================================================ usage & activity
+
+    private void LoadUsage()
+    {
+        UsageGrid.ItemsSource = _host.Usage.Snapshot();
+        MetricsGrid.ItemsSource = Metrics.Summaries();
+        LedgerText.Text = string.Join("\n", _host.Ledger.Snapshot().Select(kv => $"{kv.Key,-36} {kv.Value.count,6} msgs  {kv.Value.bytes,12:N0} bytes"));
+        var s = _host.Settings.Current;
+        TpmBars.Items.Clear();
+        void Bar(string model, int budget)
+        {
+            var used = _host.Usage.InputTokensLastMinute(model);
+            var pb = new ProgressBar { Height = 10, Maximum = Math.Max(1, budget), Value = Math.Min(used, budget), Margin = new Thickness(0, 2, 0, 8) };
+            TpmBars.Items.Add(new TextBlock { Text = $"{model}: {used:N0} / {(budget > 0 ? budget.ToString("N0") : "no guard")} input tokens in the last 60 s" });
+            TpmBars.Items.Add(pb);
+        }
+        Bar(_host.ResolvedLiveModel ?? s.LiveModel, s.LiveTokensPerMinute);
+        Bar(_host.ResolveWorkerModel(), s.WorkerTokensPerMinute);
+    }
+
+    private sealed record AuditRow(string Time, string Caller, string Tool, string Ok, string Detail, double Ms);
+
+    private void LoadActivity()
+    {
+        AuditGrid.ItemsSource = _host.Database.Query(
+            "SELECT ts, caller, tool, args, ok, error, duration_ms FROM tool_audit ORDER BY id DESC LIMIT 300",
+            r => new AuditRow(DateTimeOffset.Parse(r.GetString(0)).LocalDateTime.ToString("dd MMM HH:mm:ss"), r.GetString(1), r.GetString(2),
+                r.GetInt32(4) == 1 ? "✓" : "✗", r.IsDBNull(5) ? r.GetString(3) : r.GetString(5) + " · " + r.GetString(3), r.GetDouble(6)));
+        LogList.Items.Clear();
+        foreach (var e in Log.Snapshot().TakeLast(300)) LogList.Items.Add($"{e.Time:HH:mm:ss} {e.Level,-5} [{e.Category}] {e.Message}");
+    }
+
+    private void OpenLogs_Click(object s, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("explorer.exe", Path.GetDirectoryName(_host.Paths.LogFile)!) { UseShellExecute = true }); } catch { }
+    }
+
+    // ================================================================ settings (form built in code)
+
+    private readonly List<Action> _apply = new();
+    private PasswordBox? _keyBox;
+
+    private void BuildSettings()
+    {
+        _edit = _host.Settings.Current.Clone();
+        _apply.Clear();
+        var p = SettingsPanel;
+        p.Children.Clear();
+        var e = _edit;
+
+        Header(p, "Gemini API key");
+        var (_, src) = _host.GetApiKeyWithSource();
+        Hint(p, src switch
+        {
+            ApiKeySource.UserSettings => "Using your own key (encrypted with Windows DPAPI for your account).",
+            ApiKeySource.Environment => "Using the GEMINI_API_KEY environment variable.",
+            ApiKeySource.Embedded => "Using the key built into this copy of Gruby. Paste your own to override it.",
+            _ => "No key yet. Get a free one at aistudio.google.com → Get API key.",
+        });
+        var keyRow = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var validate = new Button { Content = "Save & test key" };
+        var clear = new Button { Content = "Remove my key", Margin = new Thickness(0) };
+        DockPanel.SetDock(clear, Dock.Right); DockPanel.SetDock(validate, Dock.Right);
+        _keyBox = new PasswordBox { Margin = new Thickness(0, 0, 6, 0) };
+        keyRow.Children.Add(clear); keyRow.Children.Add(validate); keyRow.Children.Add(_keyBox);
+        p.Children.Add(keyRow);
+        validate.Click += async (_, _) =>
+        {
+            var k = _keyBox.Password.Trim();
+            if (k.Length == 0) return;
+            SettingsStatus.Text = "Testing key…";
+            var (ok, msg) = await _host.ValidateKeyAsync(k, CancellationToken.None);
+            if (ok) { _host.SetUserApiKey(k); _keyBox.Clear(); _ = _host.DetectModelsAsync(); }
+            SettingsStatus.Text = msg;
+        };
+        clear.Click += (_, _) => { _host.SetUserApiKey(null); SettingsStatus.Text = "Your key was removed."; BuildSettings(); };
+
+        Header(p, "Voice & personality");
+        Hint(p, "Gruby's personality is fixed; these tune how it comes across.");
+        Combo(p, "Voice", new[] { "Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus",
+            "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux",
+            "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat" }, e.Voice, v => e.Voice = v, editable: true);
+        Slider(p, "Humor", 0, 10, e.HumorIntensity, v => e.HumorIntensity = (int)Math.Round(v));
+        Combo(p, "Profanity", Enum.GetNames<ProfanityLevel>(), e.Profanity.ToString(), v => e.Profanity = Enum.Parse<ProfanityLevel>(v));
+        Text(p, "Your name (optional)", e.UserName ?? "", v => e.UserName = v.Length == 0 ? null : v);
+        Text(p, "Language code (blank = follow you)", e.LanguageCode ?? "", v => e.LanguageCode = v.Length == 0 ? null : v);
+
+        Header(p, "Conversation");
+        Combo(p, "Chats", new[] { "One ongoing chat (recommended)", "New chat each time" }, e.ChatMode == ChatMode.OneChat ? "One ongoing chat (recommended)" : "New chat each time",
+            v => e.ChatMode = v.StartsWith("One") ? ChatMode.OneChat : ChatMode.NewChatEachTime);
+        Number(p, "End conversation after silence (s)", e.SessionIdleTimeoutSeconds, v => e.SessionIdleTimeoutSeconds = v);
+        Check(p, "Speak up when a background task finishes", e.AnnounceTaskCompletion, v => e.AnnounceTaskCompletion = v);
+        Check(p, "Keep a running summary of the chat (one small Flash-Lite call per conversation)", e.SummarizeSessions, v => e.SummarizeSessions = v);
+
+        Header(p, "Wake word & audio");
+        Check(p, "Listen for “Hey Gruby” (recognized on this PC; no audio leaves it before activation)", e.WakeWordEnabled, v => e.WakeWordEnabled = v);
+        Slider(p, "Wake sensitivity", 0, 1, e.WakeWordSensitivity, v => e.WakeWordSensitivity = v);
+        var mics = _host.Platform.Microphone?.Devices() ?? Array.Empty<Gruby.Core.Platform.AudioDevice>();
+        Combo(p, "Microphone", new[] { "System default" }.Concat(mics.Select(m => m.Name)).ToArray(),
+            mics.FirstOrDefault(m => m.Id == e.MicrophoneDeviceId)?.Name ?? "System default", v => e.MicrophoneDeviceId = mics.FirstOrDefault(m => m.Name == v)?.Id);
+        var spk = _host.Platform.Speaker?.Devices() ?? Array.Empty<Gruby.Core.Platform.AudioDevice>();
+        Combo(p, "Speaker", new[] { "System default" }.Concat(spk.Select(m => m.Name)).ToArray(),
+            spk.FirstOrDefault(m => m.Id == e.OutputDeviceId)?.Name ?? "System default", v => e.OutputDeviceId = spk.FirstOrDefault(m => m.Name == v)?.Id);
+        Check(p, "I use headphones (turns off echo suppression for faster barge-in)", e.HeadphonesMode, v => e.HeadphonesMode = v);
+
+        Header(p, "Shortcuts & startup");
+        Text(p, "Talk hotkey", e.ActivationHotkey, v => e.ActivationHotkey = v);
+        Text(p, "Emergency stop hotkey", e.EmergencyStopHotkey, v => e.EmergencyStopHotkey = v);
+        Check(p, "Start Gruby with Windows (in the background)", e.StartWithWindows, v => e.StartWithWindows = v);
+
+        Header(p, "Overlay");
+        Combo(p, "Theme", Enum.GetNames<ThemeMode>(), e.Theme.ToString(), v => e.Theme = Enum.Parse<ThemeMode>(v));
+        Number(p, "Hide overlay after (s, 0 = never)", e.OverlayAutoHideSeconds, v => e.OverlayAutoHideSeconds = v);
+        Check(p, "Click-through overlay", e.OverlayClickThrough, v => e.OverlayClickThrough = v);
+        Check(p, "Reduce motion", e.ReducedMotion, v => e.ReducedMotion = v);
+
+        Header(p, "Permissions & privacy");
+        Combo(p, "Auto-approve up to", new[] { "Safe", "Low", "Medium" }, e.AutoApproveUpTo.ToString(), v => e.AutoApproveUpTo = Enum.Parse<RiskLevel>(v));
+        Hint(p, "High-risk actions (deleting outside the workspace, installs, sending messages…) always ask on screen.");
+        Check(p, "Let Gruby look at the screen", e.ScreenObservationEnabled, v => e.ScreenObservationEnabled = v);
+        Check(p, "Let Gruby control mouse & keyboard", e.AllowDesktopControl, v => e.AllowDesktopControl = v);
+        Check(p, "Allow terminal commands", e.AllowTerminal, v => e.AllowTerminal = v);
+        Check(p, "Allow fetching web pages", e.AllowNetworkFetch, v => e.AllowNetworkFetch = v);
+        Text(p, "Never show these apps (process names, comma separated)", string.Join(", ", e.ExcludedProcesses),
+            v => e.ExcludedProcesses = Split(v));
+        Text(p, "Workspace folders (semicolon separated)", string.Join("; ", e.WorkspaceRoots), v => e.WorkspaceRoots = v.Split(';').Select(x => x.Trim()).Where(x => x.Length > 0).ToList());
+
+        Header(p, "Token budget (free tier friendly)");
+        Number(p, "Live model tokens/minute (free tier: 65,000)", e.LiveTokensPerMinute, v => e.LiveTokensPerMinute = v);
+        Number(p, "Worker tokens/minute (0 = only obey server limits)", e.WorkerTokensPerMinute, v => e.WorkerTokensPerMinute = v);
+        Number(p, "Live context before compression (tokens)", e.LiveContextTriggerTokens, v => e.LiveContextTriggerTokens = v);
+        Number(p, "Max parallel background tasks", e.MaxConcurrentTasks, v => e.MaxConcurrentTasks = v);
+        SettingsStatus.Text = "";
+    }
+
+    private static List<string> Split(string v) => v.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+
+    private static void Header(Panel p, string t) => p.Children.Add(new TextBlock { Text = t, Style = (Style)Application.Current.FindResource("SectionHeader") });
+    private static void Hint(Panel p, string t) => p.Children.Add(new TextBlock { Text = t, Style = (Style)Application.Current.FindResource("Hint"), Margin = new Thickness(0, 0, 0, 4) });
+
+    private static DockPanel Row(Panel p, string label, UIElement control)
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+        var l = new TextBlock { Text = label, Width = 300, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        DockPanel.SetDock(l, Dock.Left);
+        row.Children.Add(l); row.Children.Add(control);
+        p.Children.Add(row);
+        return row;
+    }
+
+    private void Check(Panel p, string label, bool value, Action<bool> set)
+    {
+        var c = new CheckBox { Content = label, IsChecked = value };
+        p.Children.Add(c);
+        _apply.Add(() => set(c.IsChecked == true));
+    }
+
+    private void Text(Panel p, string label, string value, Action<string> set)
+    {
+        var t = new TextBox { Text = value };
+        Row(p, label, t);
+        _apply.Add(() => set(t.Text.Trim()));
+    }
+
+    private void Number(Panel p, string label, int value, Action<int> set)
+    {
+        var t = new TextBox { Text = value.ToString(), Width = 120, HorizontalAlignment = HorizontalAlignment.Left };
+        Row(p, label, t);
+        _apply.Add(() => { if (int.TryParse(t.Text.Replace(",", "").Trim(), out var v)) set(v); });
+    }
+
+    private void Combo(Panel p, string label, string[] items, string value, Action<string> set, bool editable = false)
+    {
+        var c = new ComboBox { ItemsSource = items, IsEditable = editable, Text = value, SelectedItem = items.Contains(value) ? value : null };
+        Row(p, label, c);
+        _apply.Add(() => { var v = editable ? c.Text : c.SelectedItem as string; if (!string.IsNullOrWhiteSpace(v)) set(v.Trim()); });
+    }
+
+    private void Slider(Panel p, string label, double min, double max, double value, Action<double> set)
+    {
+        var s = new Slider { Minimum = min, Maximum = max, Value = value, TickFrequency = (max - min) / 10, IsSnapToTickEnabled = max > 1 };
+        Row(p, label, s);
+        _apply.Add(() => set(s.Value));
+    }
+
+    private void SettingsSave_Click(object s, RoutedEventArgs e)
+    {
+        foreach (var a in _apply) a();
+        var edited = _edit;
+        _host.Settings.Update(x =>
+        {
+            foreach (var prop in typeof(GrubySettings).GetProperties().Where(pp => pp.CanWrite))
+                if (prop.Name is not (nameof(GrubySettings.OverlayLeft) or nameof(GrubySettings.OverlayTop) or nameof(GrubySettings.ActiveChatId)))
+                    prop.SetValue(x, prop.GetValue(edited));
+        });
+        _onSettingsSaved();
+        SettingsStatus.Text = "Saved ✓";
+        BuildSettings();
+        SettingsStatus.Text = "Saved ✓";
+    }
+
+    private void SettingsRevert_Click(object s, RoutedEventArgs e) => BuildSettings();
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        // Closing the dashboard just hides it; Gruby keeps running in the tray.
+        e.Cancel = true;
+        Hide();
+    }
+}

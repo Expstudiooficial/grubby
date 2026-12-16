@@ -13,3 +13,4 @@ TestResults/
 *.key
 .env
 secrets.json
+Gruby.exe

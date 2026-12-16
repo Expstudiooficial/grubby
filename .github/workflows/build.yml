@@ -1,0 +1,28 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Build
+        run: dotnet build Gruby.sln -c Release
+      - name: Publish single-file exe
+        env:
+          GRUBY_EMBED_API_KEY: ${{ secrets.GEMINI_API_KEY }}   # optional; never committed
+        run: dotnet publish src/Gruby.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
+      - name: Build installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\Gruby.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gruby-windows
+          path: |
+            publish/Gruby.exe
+            artifacts/GrubySetup-*.exe
