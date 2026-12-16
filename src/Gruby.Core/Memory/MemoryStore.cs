@@ -14,6 +14,8 @@ public sealed record Episode(long Id, string SessionId, DateTimeOffset Started, 
 
 public sealed record TranscriptLine(long Id, string SessionId, DateTimeOffset Time, string Role, string Text);
 
+public sealed record ChatInfo(string Id, string Title, DateTimeOffset Created, DateTimeOffset Updated, string Summary, long SummarizedThrough, int Lines);
+
 /// <summary>
 /// Long-term (memories), episodic (episodes) and conversation history (transcript) storage.
 /// Short-term and working memory live in the running session/task objects.
@@ -148,7 +150,7 @@ public sealed class MemoryStore
 
     public void DeleteEverything()
     {
-        _db.Exec("DELETE FROM memories; DELETE FROM episodes; DELETE FROM transcript;");
+        _db.Exec("DELETE FROM memories; DELETE FROM episodes; DELETE FROM transcript; DELETE FROM chats;");
         Changed?.Invoke();
     }
 
@@ -225,13 +227,116 @@ public sealed class MemoryStore
     public List<TranscriptLine> RecentTranscript(int limit = 200) =>
         _db.Query("SELECT * FROM (SELECT * FROM transcript ORDER BY id DESC LIMIT $l) ORDER BY id", MapLine, ("$l", limit));
 
-    public void ClearTranscripts() { _db.Exec("DELETE FROM transcript;"); Changed?.Invoke(); }
+    public void ClearTranscripts() { _db.Exec("DELETE FROM transcript; UPDATE chats SET summary='', summarized_through=0;"); Changed?.Invoke(); }
+
+    /// <summary>Transcript lines of a chat after a given line id (exclusive).</summary>
+    public List<TranscriptLine> TranscriptAfter(string chatId, long afterId, int limit = 500) =>
+        _db.Query("SELECT * FROM transcript WHERE session_id=$s AND id>$a ORDER BY id LIMIT $l", MapLine, ("$s", chatId), ("$a", afterId), ("$l", limit));
+
+    /// <summary>The last <paramref name="count"/> lines of a chat, oldest first.</summary>
+    public List<TranscriptLine> LastLines(string chatId, int count) =>
+        _db.Query("SELECT * FROM (SELECT * FROM transcript WHERE session_id=$s ORDER BY id DESC LIMIT $l) ORDER BY id", MapLine, ("$s", chatId), ("$l", count));
+
+    /// <summary>Full-text search over everything said (optionally within one chat).</summary>
+    public List<TranscriptLine> SearchTranscript(string query, string? chatId = null, int limit = 8)
+    {
+        var fts = ToFtsQuery(query);
+        if (fts.Length == 0) return new();
+        return chatId is null
+            ? _db.Query("SELECT t.* FROM transcript_fts f JOIN transcript t ON t.id=f.rowid WHERE transcript_fts MATCH $q ORDER BY bm25(transcript_fts) LIMIT $l",
+                MapLine, ("$q", fts), ("$l", limit))
+            : _db.Query("SELECT t.* FROM transcript_fts f JOIN transcript t ON t.id=f.rowid WHERE transcript_fts MATCH $q AND t.session_id=$s ORDER BY bm25(transcript_fts) LIMIT $l",
+                MapLine, ("$q", fts), ("$s", chatId), ("$l", limit));
+    }
+
+    // ------------------------------------------------------------------ chats
+
+    public ChatInfo EnsureChat(string id, string? title = null)
+    {
+        var now = GrubyDatabase.Now();
+        _db.Exec("INSERT OR IGNORE INTO chats(id, title, created, updated) VALUES ($i,$t,$n,$n)",
+            ("$i", id), ("$t", title ?? (id == "main" ? "Gruby" : "Chat " + DateTime.Now.ToString("d MMM HH:mm"))), ("$n", now));
+        return GetChat(id)!;
+    }
+
+    public ChatInfo? GetChat(string id) =>
+        _db.Query(ChatSelect + " WHERE c.id=$i", MapChat, ("$i", id)).FirstOrDefault();
+
+    public List<ChatInfo> ListChats() => _db.Query(ChatSelect + " ORDER BY c.updated DESC", MapChat);
+
+    public void TouchChat(string id) => _db.Exec("UPDATE chats SET updated=$n WHERE id=$i", ("$n", GrubyDatabase.Now()), ("$i", id));
+
+    public void RenameChat(string id, string title) { _db.Exec("UPDATE chats SET title=$t WHERE id=$i", ("$t", title), ("$i", id)); Changed?.Invoke(); }
+
+    public void SetChatSummary(string id, string summary, long throughLineId)
+    {
+        _db.Exec("UPDATE chats SET summary=$m, summarized_through=$th WHERE id=$i",
+            ("$m", SecretRedactor.Redact(summary)), ("$th", throughLineId), ("$i", id));
+        Changed?.Invoke();
+    }
+
+    public void DeleteChat(string id)
+    {
+        _db.Exec("DELETE FROM transcript WHERE session_id=$i; DELETE FROM chats WHERE id=$i;", ("$i", id));
+        Changed?.Invoke();
+    }
+
+    private const string ChatSelect =
+        "SELECT c.id, c.title, c.created, c.updated, c.summary, c.summarized_through, (SELECT COUNT(*) FROM transcript t WHERE t.session_id=c.id) FROM chats c";
+
+    private static ChatInfo MapChat(Microsoft.Data.Sqlite.SqliteDataReader r) => new(
+        r.GetString(0), r.GetString(1), DateTimeOffset.Parse(r.GetString(2)), DateTimeOffset.Parse(r.GetString(3)), r.GetString(4), r.GetInt64(5), r.GetInt32(6));
+
+    /// <summary>
+    /// The "story so far" for a fresh Live session: the rolling summary plus the last few turns verbatim,
+    /// capped at <paramref name="maxChars"/> (~4 chars/token) so continuity never costs more than a few
+    /// thousand input tokens per turn.
+    /// </summary>
+    public string BuildChatContext(string chatId, int recentTurns, int maxChars = 6_000)
+    {
+        var chat = GetChat(chatId);
+        if (chat is null) return "";
+        var sb = new System.Text.StringBuilder();
+        if (!string.IsNullOrWhiteSpace(chat.Summary))
+        {
+            var sum = chat.Summary.Trim();
+            if (sum.Length > maxChars / 2) sum = sum[..(maxChars / 2)] + "…";
+            sb.AppendLine("Summary of our conversation so far:").AppendLine(sum);
+        }
+        if (recentTurns > 0)
+        {
+            var lines = LastLines(chatId, recentTurns * 2);
+            // Only lines the summary doesn't already cover, unless that leaves nothing.
+            var fresh = lines.Where(l => l.Id > chat.SummarizedThrough).ToList();
+            if (fresh.Count == 0) fresh = lines.TakeLast(Math.Min(4, lines.Count)).ToList();
+            if (fresh.Count > 0)
+            {
+                var budget = maxChars - sb.Length;
+                var rendered = new List<string>();
+                for (int i = fresh.Count - 1; i >= 0 && budget > 0; i--)
+                {
+                    var l = fresh[i];
+                    var text = l.Text.Length > 400 ? l.Text[..400] + "…" : l.Text;
+                    var line = $"[{l.Time.LocalDateTime:ddd HH:mm}] {(l.Role == "user" ? "User" : "You")}: {text}";
+                    budget -= line.Length + 1;
+                    if (budget < 0) break;
+                    rendered.Insert(0, line);
+                }
+                if (rendered.Count > 0)
+                {
+                    sb.AppendLine("Most recent exchanges (oldest first):");
+                    foreach (var r in rendered) sb.AppendLine(r);
+                }
+            }
+        }
+        return sb.ToString();
+    }
 
     private static TranscriptLine MapLine(Microsoft.Data.Sqlite.SqliteDataReader r) => new(
         r.GetInt64(0), r.GetString(1), DateTimeOffset.Parse(r.GetString(2)), r.GetString(3), r.GetString(4));
 
     /// <summary>Renders the memory block that is placed in Gruby's system instruction at session start.</summary>
-    public string BuildPromptContext(int maxMemories = 25, int episodes = 3)
+    public string BuildPromptContext(int maxMemories = 25, int episodes = 3, string? excludeEpisodesOf = null)
     {
         var sb = new StringBuilder();
         var mems = ForPrompt(maxMemories);
@@ -240,7 +345,7 @@ public sealed class MemoryStore
             sb.AppendLine("Things you remember about the user (from your authorized memory; use naturally, don't recite):");
             foreach (var m in mems) sb.Append("- [").Append(m.Kind).Append("] ").AppendLine(m.Content);
         }
-        var eps = RecentEpisodes(episodes);
+        var eps = episodes <= 0 ? new List<Episode>() : RecentEpisodes(episodes + 1).Where(e => e.SessionId != excludeEpisodesOf).Take(episodes).ToList();
         if (eps.Count > 0)
         {
             sb.AppendLine("Recent conversations (most recent first):");

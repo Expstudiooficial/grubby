@@ -10,7 +10,7 @@ using Gruby.Core.Tasks;
 using Gruby.Core.Tools;
 
 // Gruby LiveCheck: end-to-end verification against the REAL Gemini API (no mocks).
-// Usage: GEMINI_API_KEY=... dotnet run -- [all|models|live-tool|memory|screen|delegate|worker-image]
+// Usage: GEMINI_API_KEY=... dotnet run -- [all|models|live-tool|memory|screen|chat|delegate|worker-image]
 // Runs headless: audio output is counted, not played; the "screen" is a fixture image.
 
 var key = Environment.GetEnvironmentVariable("GEMINI_API_KEY");
@@ -94,6 +94,36 @@ try
         var said = await Say("Take a look at my screen. What's the window title and what does the green button say?");
         bool sawIt = said.Contains("shopping", StringComparison.OrdinalIgnoreCase) && said.Contains("save", StringComparison.OrdinalIgnoreCase);
         Report("live.observe_screen", sawIt && host.Tools.AuditLog().Any(a => a.Tool == "observe_screen" && a.Ok), said);
+    }
+
+    if (which is "all" or "chat")
+    {
+        // One continuous chat across activations: (a) fresh session rebuilt from the rolling summary,
+        // (b) session resumption. Also records what each turn costs in input tokens.
+        var live = host.ResolvedLiveModel ?? host.Settings.Current.LiveModel;
+        var chatId = host.Brain.ConversationId;
+        await Say("Quick thing to keep in mind: my cat is called Pixel and this weekend I'm repainting the hallway sage green. Just say got it.");
+        Console.WriteLine($"   input tokens last minute after turn: {host.Usage.InputTokensLastMinute(live):N0} (last turn {host.Usage.LastLivePromptTokens(live):N0})");
+        await brain.DeactivateAsync("test: end conversation 1");
+        // wait for the rolling summary (Flash-Lite)
+        for (int i = 0; i < 30 && string.IsNullOrWhiteSpace(host.Memory.GetChat(chatId)?.Summary); i++) await Task.Delay(1000);
+        var chat = host.Memory.GetChat(chatId);
+        Report("chat.summary", !string.IsNullOrWhiteSpace(chat?.Summary), $"\"{chat?.Summary}\"");
+
+        // (a) force a brand-new Live session (no resume handle): continuity must come from the summary.
+        await brain.SwitchChatAsync(chatId);
+        var said = await Say("Hey Gruby, remind me: what's my cat's name and what colour am I painting the hallway?");
+        Report("chat.continuity_fresh_session", said.Contains("Pixel", StringComparison.OrdinalIgnoreCase) && said.Contains("green", StringComparison.OrdinalIgnoreCase),
+            $"answer mentions Pixel+green; first turn cost {host.Usage.LastLivePromptTokens(live):N0} input tokens");
+        await Say("And I just decided to use a matte finish. Got it?");
+        await brain.DeactivateAsync("test: end conversation 2");
+
+        // (b) quick re-activation (tries resumption; falls back to summary + recent turns if the server still holds the old socket).
+        said = await Say("Hey Gruby, which finish did I pick?");
+        Report("chat.continuity_quick_reactivation", said.Contains("matte", StringComparison.OrdinalIgnoreCase),
+            $"answer mentions matte; turn cost {host.Usage.LastLivePromptTokens(live):N0} input tokens");
+        Console.WriteLine($"   chat lines stored: {host.Memory.GetChat(chatId)?.Lines}; TPM window now {host.Usage.InputTokensLastMinute(live):N0}");
+        await brain.DeactivateAsync("test: end conversation 3");
     }
 
     if (which is "all" or "delegate")

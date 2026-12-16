@@ -40,7 +40,7 @@ public static class MemoryTools
         yield return new ToolDefinition
         {
             Name = "recall",
-            Description = "Search long-term memory and past conversation summaries.",
+            Description = "Search long-term memory, conversation summaries and everything said in past conversations (transcript search).",
             Parameters = Schema.Object().Str("query", "What to look for.", required: true).Int("limit", "Default 6.", min: 1, max: 20).Build(),
             Audience = ToolAudience.Both,
             Handler = (a, ctx) =>
@@ -48,8 +48,14 @@ public static class MemoryTools
                 var limit = (int)a.Int("limit", 6);
                 var mems = store.Search(a.Str("query"), limit);
                 var eps = store.SearchEpisodes(a.Str("query"), Math.Max(2, limit / 2));
+                var said = store.SearchTranscript(a.Str("query"), null, limit);
                 return Task.FromResult(ToolResult.Success(new JsonObject
                 {
+                    ["said_earlier"] = new JsonArray(said.Select(l => (JsonNode)new JsonObject
+                    {
+                        ["when"] = l.Time.LocalDateTime.ToString("yyyy-MM-dd HH:mm"), ["who"] = l.Role == "user" ? "user" : "you",
+                        ["text"] = l.Text.Length > 400 ? l.Text[..400] + "…" : l.Text,
+                    }).ToArray()),
                     ["memories"] = new JsonArray(mems.Select(m => (JsonNode)new JsonObject { ["id"] = m.Id, ["kind"] = m.Kind, ["content"] = m.Content }).ToArray()),
                     ["past_conversations"] = new JsonArray(eps.Select(e => (JsonNode)new JsonObject { ["when"] = e.Ended.LocalDateTime.ToString("yyyy-MM-dd HH:mm"), ["summary"] = e.Summary }).ToArray()),
                 }));

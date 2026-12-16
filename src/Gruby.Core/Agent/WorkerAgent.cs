@@ -28,7 +28,10 @@ public sealed class WorkerOptions
     public Func<int> MaxSteps { get; init; } = () => 80;
     public Func<string?> ThinkingLevel { get; init; } = () => null;
     /// <summary>Prompt tokens above which old tool outputs are compacted.</summary>
-    public int CompactAboveTokens { get; init; } = 120_000;
+    /// <summary>Every step re-sends the whole history, so this also caps the input tokens each step costs.</summary>
+    public int CompactAboveTokens { get; init; } = 64_000;
+    /// <summary>Client-side input tokens/minute guard for the worker model (0 = off).</summary>
+    public Func<int> TokensPerMinute { get; init; } = () => 0;
     public int MaxToolOutputChars { get; init; } = 24_000;
     public TimeSpan AskUserTimeout { get; init; } = TimeSpan.FromMinutes(20);
 }
@@ -120,6 +123,10 @@ public sealed class WorkerAgent
             };
             if (_options.ThinkingLevel() is { } tl)
                 request["generationConfig"] = new JsonObject { ["thinkingConfig"] = new JsonObject { ["thinkingLevel"] = tl } };
+
+            if (_usage is not null && _options.TokensPerMinute() is var tpm and > 0)
+                await _usage.WaitForBudgetAsync(model, Math.Max(lastPromptTokens, 4_000), tpm, ct,
+                    wait => run.ReportProgress($"Pacing to stay under {tpm:N0} tokens/minute (waiting {wait.TotalSeconds:0}s).")).ConfigureAwait(false);
 
             JsonObject response;
             try { response = await _client.GenerateAsync(model, request, ct).ConfigureAwait(false); }

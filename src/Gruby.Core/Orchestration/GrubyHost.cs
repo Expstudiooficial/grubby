@@ -121,6 +121,7 @@ public sealed class GrubyHost : IAsyncDisposable
             Model = () => ResolveWorkerModel(),
             MaxSteps = () => Settings.Current.MaxStepsPerTask,
             ThinkingLevel = () => Settings.Current.WorkerThinkingLevel,
+            TokensPerMinute = () => Settings.Current.WorkerTokensPerMinute,
         }, Usage);
 
         Brain = new GrubyBrain(() => Settings.Current, Tools, Tasks, Memory, Usage, KillSwitch, Lease, GetApiKey,

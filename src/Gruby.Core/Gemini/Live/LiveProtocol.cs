@@ -126,7 +126,10 @@ public static class LiveMessages
             ["inputAudioTranscription"] = new JsonObject(),
             ["outputAudioTranscription"] = new JsonObject(),
             // Without compression audio sessions end after ~15 min (2 min with images). Sliding window = unlimited.
-            ["contextWindowCompression"] = new JsonObject { ["slidingWindow"] = new JsonObject() },
+            // triggerTokens bounds how much context each turn re-reads (and so the input tokens/minute it costs).
+            ["contextWindowCompression"] = o.CompressionTriggerTokens is int trig
+                ? new JsonObject { ["triggerTokens"] = trig.ToString(), ["slidingWindow"] = new JsonObject { ["targetTokens"] = (trig * 6 / 10).ToString() } }
+                : new JsonObject { ["slidingWindow"] = new JsonObject() },
             ["sessionResumption"] = resumeHandle is null ? new JsonObject() : new JsonObject { ["handle"] = resumeHandle },
             ["realtimeInputConfig"] = new JsonObject
             {
@@ -195,4 +198,6 @@ public sealed class LiveSetupOptions
     public bool StartSensitivityHigh { get; set; } = true;
     public int SilenceDurationMs { get; set; } = 700;
     public List<JsonObject> FunctionDeclarations { get; set; } = new();
+    /// <summary>Context size that triggers sliding-window compression (null = server default, 80% of the window).</summary>
+    public int? CompressionTriggerTokens { get; set; }
 }

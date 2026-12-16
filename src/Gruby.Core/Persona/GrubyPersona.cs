@@ -50,7 +50,7 @@ public static class GrubyPersona
         - Be honest about limits, quota problems and failures. Never invent results.
         """;
 
-    public static string BuildSystemInstruction(GrubySettings s, string memoryContext, string? activeTasksSummary, DateTimeOffset now)
+    public static string BuildSystemInstruction(GrubySettings s, string memoryContext, string? activeTasksSummary, DateTimeOffset now, string? chatContext = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine(Core.Trim());
@@ -78,6 +78,15 @@ public static class GrubyPersona
             sb.AppendLine("MEMORY");
             sb.AppendLine(memoryContext.Trim());
         }
+        sb.AppendLine();
+        sb.AppendLine("THIS CONVERSATION");
+        if (s.ChatMode == ChatMode.OneChat)
+            sb.AppendLine("- You and the user share ONE ongoing conversation that continues every time they say \"Hey Gruby\". " +
+                          "Pick up naturally where you left off: no first-meeting greetings, no recaps unless asked. A quick \"back again?\" vibe is fine.");
+        else
+            sb.AppendLine("- This may be a new chat; earlier chats are summarized under MEMORY.");
+        sb.AppendLine("- For details older than what's below, use recall (it also searches everything said in past conversations).");
+        if (!string.IsNullOrWhiteSpace(chatContext)) sb.AppendLine(chatContext.Trim());
         return sb.ToString();
     }
 

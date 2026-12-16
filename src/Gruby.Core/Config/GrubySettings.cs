@@ -8,6 +8,8 @@ namespace Gruby.Core.Config;
 public enum ThemeMode { System, Light, Dark }
 public enum ProfanityLevel { Off, Mild, Unfiltered }
 public enum MemoryApprovalMode { Automatic, RequireApproval }
+/// <summary>OneChat: every "Hey Gruby" continues the same conversation (default). NewChatEachTime: a fresh chat per activation.</summary>
+public enum ChatMode { OneChat, NewChatEachTime }
 
 /// <summary>
 /// User-adjustable settings. Note: Gruby's core personality is NOT here on purpose:
@@ -59,6 +61,22 @@ public sealed class GrubySettings
     public int SessionIdleTimeoutSeconds { get; set; } = 30;
     public bool AnnounceTaskCompletion { get; set; } = true;
 
+    // --- Chat continuity & token economy -----------------------------------------------------------
+    public ChatMode ChatMode { get; set; } = ChatMode.OneChat;
+    /// <summary>The chat that new activations continue (OneChat) or that is currently open.</summary>
+    public string ActiveChatId { get; set; } = "main";
+    /// <summary>How many recent chat turns are re-sent verbatim when a fresh Live session starts.</summary>
+    public int ChatRecentTurns { get; set; } = 8;
+    /// <summary>Live context size at which server-side sliding-window compression kicks in. Every turn re-reads the
+    /// whole context, so this bounds the input tokens each turn costs.</summary>
+    public int LiveContextTriggerTokens { get; set; } = 16_000;
+    /// <summary>Input tokens per minute Gruby tries to stay under on the Live model (Google's published free-tier
+    /// limit for gemini-4-live is 65,000 TPM; check your own limits in AI Studio). 0 = no guard.</summary>
+    public int LiveTokensPerMinute { get; set; } = 65_000;
+    /// <summary>Input tokens per minute for background (worker) requests. 0 = no client-side guard; the server's
+    /// 429 retry hints are always honored.</summary>
+    public int WorkerTokensPerMinute { get; set; }
+
     // --- Screen ----------------------------------------------------------------------------------
     public bool ScreenObservationEnabled { get; set; } = true;
     public int ScreenshotMaxWidth { get; set; } = 1366;
@@ -106,6 +124,11 @@ public sealed class GrubySettings
         MaxStepsPerTask = Math.Clamp(MaxStepsPerTask, 5, 400);
         DefaultTaskTokenBudget = Math.Clamp(DefaultTaskTokenBudget, 20_000, 20_000_000);
         OverlayAutoHideSeconds = Math.Clamp(OverlayAutoHideSeconds, 0, 600);
+        ChatRecentTurns = Math.Clamp(ChatRecentTurns, 0, 40);
+        LiveContextTriggerTokens = Math.Clamp(LiveContextTriggerTokens, 8_000, 128_000);
+        LiveTokensPerMinute = Math.Max(0, LiveTokensPerMinute);
+        WorkerTokensPerMinute = Math.Max(0, WorkerTokensPerMinute);
+        if (string.IsNullOrWhiteSpace(ActiveChatId)) ActiveChatId = "main";
         if (AutoApproveUpTo > RiskLevel.Medium) AutoApproveUpTo = RiskLevel.Medium; // High+ always confirm
         if (string.IsNullOrWhiteSpace(LiveModel)) LiveModel = "gemini-4-live";
         if (string.IsNullOrWhiteSpace(WorkerModel)) WorkerModel = "auto";

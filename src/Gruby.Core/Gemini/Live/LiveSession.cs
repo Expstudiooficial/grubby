@@ -151,6 +151,14 @@ public sealed class LiveSession : IAsyncDisposable
             catch (Exception ex)
             {
                 Log.Warn("live", $"Connect attempt {attempt} failed: {ex.Message}");
+                // Right after a stop the server can still hold the old connection for this handle
+                // ("already connected to an existing client"). Don't wait for it: start a fresh session at once;
+                // the caller's setup factory rebuilds continuity (summary + recent turns) when handle == null.
+                if (ResumeHandle is not null && ex.Message.Contains("already connected", StringComparison.OrdinalIgnoreCase))
+                {
+                    ResumeHandle = null;
+                    if (attempt < MaxReconnectAttempts) continue;
+                }
                 // A stale resumption handle can make setup fail; drop it after the first failure.
                 if (attempt == 2) ResumeHandle = null;
                 if (attempt >= MaxReconnectAttempts)

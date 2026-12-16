@@ -59,15 +59,19 @@ public sealed class GrubyBrain : IAsyncDisposable
     private Timer? _idleTimer;
     private DateTimeOffset _lastActivity = DateTimeOffset.Now;
     private DateTimeOffset _conversationStarted;
-    private string _conversationId = NewConversationId();
+    private string _conversationId = "main";
+    private string? _handleChatId;          // chat the current resume handle belongs to
+    private string? _requestedChatId;       // set by SwitchChat / StartNewChat
     private bool _active;
     private bool _awaitingResponse;
-    private int _transcriptLinesSinceSummary;
+    private DateTimeOffset _lastTpmWarning;
 
     public BrainState State { get; private set; } = BrainState.Dormant;
     public bool IsActive => _active;
     public bool MicMuted { get; private set; }
+    /// <summary>The chat currently being continued (one persistent chat by default).</summary>
     public string ConversationId => _conversationId;
+    public event Action<string>? ChatChanged;
 
     public event Action<BrainState>? StateChanged;
     public event Action<string, bool>? UserTranscript;   // text so far, final?
@@ -101,6 +105,7 @@ public sealed class GrubyBrain : IAsyncDisposable
         _ledger = ledger;
         _summarize = summarize;
         MicMuted = settings().MicrophoneMuted;
+        _conversationId = settings().ActiveChatId;
 
         _tasks.TaskChanged += OnTaskChanged;
         _kill.Triggered += OnEmergencyStop;
@@ -206,19 +211,24 @@ public sealed class GrubyBrain : IAsyncDisposable
                     if (st == LiveState.Reconnecting) Raise("Reconnecting…", NoticeKind.Info);
                 };
             }
+            var chatId = ChooseChatForActivation();
+            if (_session.ResumeHandle is not null && _handleChatId != chatId) _session.ForgetResumeHandle();
             bool resumed = _session.ResumeHandle is not null && DateTimeOffset.Now - _session.ResumeHandleTime < _session.ResumeHandleLifetime;
-            if (!resumed)
-            {
-                _conversationId = NewConversationId();
-                _conversationStarted = DateTimeOffset.Now;
-                _transcriptLinesSinceSummary = 0;
-            }
+            if (chatId != _conversationId) { _conversationId = chatId; try { ChatChanged?.Invoke(chatId); } catch { } }
+            try { _memory.EnsureChat(chatId); } catch (Exception ex) { Log.Error("brain", "Chat bookkeeping failed", ex); }
+            _handleChatId = chatId;
+            if (!resumed) _conversationStarted = DateTimeOffset.Now;
+            Log.Info("brain", resumed ? $"Continuing chat {chatId} via session resumption (no context re-sent)" : $"Continuing chat {chatId} from its summary");
             try
             {
                 await _session.StartAsync(CancellationToken.None).ConfigureAwait(false);
                 Metrics.Complete("wake", "wake_to_session_ready_ms");
                 SetState(BrainState.Listening);
-                while (_queuedEvents.TryDequeue(out var ev)) await _session.SendTextAsync(ev).ConfigureAwait(false);
+                while (_queuedEvents.TryDequeue(out var ev))
+                {
+                    await PaceLiveAsync().ConfigureAwait(false);
+                    await _session.SendTextAsync(ev).ConfigureAwait(false);
+                }
             }
             catch (Exception ex)
             {
@@ -256,7 +266,7 @@ public sealed class GrubyBrain : IAsyncDisposable
         var s = _settings();
         if (s.WakeWordEnabled && _wake is { IsAvailable: true } && !MicMuted) _wake.Start();
         EnsureMicState();
-        if (summarize) _ = Task.Run(SummarizeConversationAsync);
+        if (summarize) { var chat = _conversationId; _ = Task.Run(() => SummarizeChatAsync(chat)); }
     }
 
     private void OnSessionClosed(LiveCloseKind kind, string message)
@@ -266,7 +276,11 @@ public sealed class GrubyBrain : IAsyncDisposable
         switch (kind)
         {
             case LiveCloseKind.AuthError: Raise("Gemini rejected the API key. Check it in Settings.", NoticeKind.Error); break;
-            case LiveCloseKind.QuotaExceeded: Raise("Gemini Live quota is used up for now. Background tasks may still run.", NoticeKind.Error); break;
+            case LiveCloseKind.QuotaExceeded:
+                Raise(_usage.InputTokensLastMinute(_sessionModel ?? _liveModel()) > 0.8 * Math.Max(1, _settings().LiveTokensPerMinute)
+                    ? "Hit Gemini Live's tokens-per-minute limit. Give me a few seconds, then say \"Hey Gruby\" again — we'll pick up right where we left off."
+                    : "Gemini Live quota is used up for now. Background tasks may still run.", NoticeKind.Error);
+                break;
             case LiveCloseKind.Failed: Raise("Lost the connection to Gemini Live: " + message, NoticeKind.Error); break;
         }
         _ = DeactivateAsync("session closed: " + kind);
@@ -364,15 +378,23 @@ public sealed class GrubyBrain : IAsyncDisposable
         var active = _tasks.Active();
         var tasksSummary = active.Count == 0 ? null :
             string.Join("; ", active.Select(t => $"{t.Id} \"{t.Title}\" ({t.Status})"));
-        string memoryContext = "";
-        try { memoryContext = _memory.BuildPromptContext(); } catch (Exception ex) { Log.Error("brain", "Memory context failed", ex); }
+        string memoryContext = "", chatContext = "";
+        try
+        {
+            bool oneChat = s.ChatMode == ChatMode.OneChat;
+            memoryContext = _memory.BuildPromptContext(episodes: oneChat ? 0 : 3, excludeEpisodesOf: _conversationId);
+            // With a valid resume handle the server still holds the conversation: don't pay for it twice.
+            if (resumeHandle is null) chatContext = _memory.BuildChatContext(_conversationId, s.ChatRecentTurns);
+        }
+        catch (Exception ex) { Log.Error("brain", "Memory context failed", ex); }
         var opts = new LiveSetupOptions
         {
             Model = _liveModel(),
-            SystemInstruction = GrubyPersona.BuildSystemInstruction(s, memoryContext, tasksSummary, DateTimeOffset.Now),
+            SystemInstruction = GrubyPersona.BuildSystemInstruction(s, memoryContext, tasksSummary, DateTimeOffset.Now, chatContext),
             Voice = s.Voice,
             LanguageCode = s.LanguageCode,
             FunctionDeclarations = _tools.Declarations(ToolAudience.Live),
+            CompressionTriggerTokens = s.LiveContextTriggerTokens,
         };
         return LiveMessages.Setup(opts, resumeHandle);
     }
@@ -412,6 +434,7 @@ public sealed class GrubyBrain : IAsyncDisposable
             case TurnCompleteEvent:
                 _lastActivity = DateTimeOffset.Now;
                 FlushTurn();
+                CheckTpm();
                 TurnCompleted?.Invoke();
                 if (State is BrainState.Thinking) SetState(BrainState.Listening);
                 break;
@@ -500,14 +523,16 @@ public sealed class GrubyBrain : IAsyncDisposable
         }
         _notifiedTaskStatus[t.Id] = t.Status;
         if (ev is null) return;
-        if (_active && _session?.IsConnected == true)
+        var session = _session;
+        if (_active && session?.IsConnected == true)
         {
-            _ = _session.SendTextAsync(ev);
+            _ = Task.Run(async () => { await PaceLiveAsync().ConfigureAwait(false); await session.SendTextAsync(ev).ConfigureAwait(false); });
         }
-        else if (_settings().AnnounceTaskCompletion && !MicMuted)
+        else
         {
+            // Never lost: delivered at the start of the next conversation if not announced now.
             _queuedEvents.Enqueue(ev);
-            _ = ActivateAsync("task notification");
+            if (_settings().AnnounceTaskCompletion && !MicMuted) _ = ActivateAsync("task notification");
         }
     }
 
@@ -527,8 +552,9 @@ public sealed class GrubyBrain : IAsyncDisposable
         var g = _grubyTurn.ToString().Trim();
         try
         {
-            if (u.Length > 0) { _memory.AppendTranscript(_conversationId, "user", u); _transcriptLinesSinceSummary++; }
-            if (g.Length > 0) { _memory.AppendTranscript(_conversationId, "gruby", g); _transcriptLinesSinceSummary++; }
+            if (u.Length > 0) _memory.AppendTranscript(_conversationId, "user", u);
+            if (g.Length > 0) _memory.AppendTranscript(_conversationId, "gruby", g);
+            if (u.Length > 0 || g.Length > 0) _memory.TouchChat(_conversationId);
         }
         catch (Exception ex) { Log.Error("brain", "Transcript write failed", ex); }
         if (u.Length > 0) UserTranscript?.Invoke(u, true);
@@ -536,27 +562,100 @@ public sealed class GrubyBrain : IAsyncDisposable
         _grubyTurn.Clear();
     }
 
-    private async Task SummarizeConversationAsync()
+    /// <summary>
+    /// Folds the newest exchanges of a chat into its rolling summary (one cheap Flash-Lite call per conversation).
+    /// The summary is what lets a brand-new Live session continue the same chat for a few hundred tokens instead
+    /// of re-sending the whole history.
+    /// </summary>
+    private async Task SummarizeChatAsync(string chatId)
     {
         try
         {
-            if (!_settings().SummarizeSessions || _summarize is null || _transcriptLinesSinceSummary < 3) return;
-            var lines = _memory.Transcript(_conversationId);
-            if (lines.Count < 3) return;
-            var text = string.Join("\n", lines.TakeLast(80).Select(l => $"{l.Role}: {l.Text}"));
-            var summary = await _summarize(
-                "Summarize this voice conversation between a user and their desktop companion Gruby for Gruby's episodic memory. " +
-                "Return one line: a 3-6 word title, then ' | ', then a 1-3 sentence factual summary of what was discussed/done and anything unresolved. " +
-                "No secrets, no filler.", text).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(summary)) return;
-            var parts = summary.Split('|', 2);
+            var s = _settings();
+            if (!s.SummarizeSessions || _summarize is null) return;
+            var chat = _memory.GetChat(chatId);
+            if (chat is null) return;
+            var fresh = _memory.TranscriptAfter(chatId, chat.SummarizedThrough, 400);
+            if (fresh.Count < 2) return;
+            var lines = fresh.TakeLast(160).Select(l => $"{(l.Role == "user" ? "User" : "Gruby")}: {(l.Text.Length > 500 ? l.Text[..500] + "…" : l.Text)}");
+            var input = (string.IsNullOrWhiteSpace(chat.Summary) ? "PREVIOUS SUMMARY: (none yet)\n\n" : "PREVIOUS SUMMARY:\n" + chat.Summary + "\n\n") +
+                        "NEW EXCHANGES:\n" + string.Join("\n", lines);
+            var result = await _summarize(
+                "You maintain the running memory of ONE ongoing voice conversation between a user and their desktop companion Gruby. " +
+                "Merge the new exchanges into the previous summary. Keep what matters later: facts about the user's work and life they shared, " +
+                "decisions, things Gruby promised or did, open threads and unanswered questions, running jokes worth continuing. Drop greetings and filler. " +
+                "Never include passwords, keys or other secrets. Write plain sentences, oldest first, newest last, at most 1200 characters. " +
+                "Output exactly: a 3-6 word title for the most recent topic, then ' | ', then the full updated summary.", input).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(result)) return;
+            var parts = result.Split('|', 2);
             var title = parts.Length == 2 ? parts[0].Trim() : "Conversation";
-            var body = parts.Length == 2 ? parts[1].Trim() : summary.Trim();
-            _memory.AddEpisode(_conversationId, _conversationStarted == default ? lines[0].Time : _conversationStarted, DateTimeOffset.Now, title, body);
-            _transcriptLinesSinceSummary = 0;
-            Log.Info("brain", "Saved episode summary: " + title);
+            var body = (parts.Length == 2 ? parts[1] : result).Trim();
+            if (body.Length > 2400) body = body[..2400];
+            _memory.SetChatSummary(chatId, body, fresh[^1].Id);
+            if (s.ChatMode == ChatMode.NewChatEachTime)
+            {
+                if (chat.Title.StartsWith("Chat ")) _memory.RenameChat(chatId, title);
+                _memory.AddEpisode(chatId, _conversationStarted == default ? fresh[0].Time : _conversationStarted, DateTimeOffset.Now, title, body);
+            }
+            Log.Info("brain", $"Updated summary of chat {chatId} ({body.Length} chars, through line {fresh[^1].Id})");
         }
-        catch (Exception ex) { Log.Warn("brain", "Episode summary skipped: " + ex.Message); }
+        catch (Exception ex) { Log.Warn("brain", "Chat summary skipped: " + ex.Message); }
+    }
+
+    // ===================================================================== chats
+
+    private string ChooseChatForActivation()
+    {
+        var requested = Interlocked.Exchange(ref _requestedChatId, null);
+        if (requested is not null) return requested;
+        var s = _settings();
+        if (s.ChatMode == ChatMode.OneChat) return s.ActiveChatId;
+        // NewChatEachTime: keep going while the resume handle is fresh (a quick follow-up), else start over.
+        bool handleFresh = _session?.ResumeHandle is not null && DateTimeOffset.Now - _session.ResumeHandleTime < TimeSpan.FromMinutes(5);
+        return handleFresh && _handleChatId is not null ? _handleChatId : NewChatId();
+    }
+
+    /// <summary>Make the next activation continue <paramref name="chatId"/> (ends the current conversation if one is live).</summary>
+    public async Task SwitchChatAsync(string chatId)
+    {
+        _memory.EnsureChat(chatId);
+        if (_active) await DeactivateAsync("switching chat").ConfigureAwait(false);
+        _requestedChatId = chatId;
+        _session?.ForgetResumeHandle();
+        _conversationId = chatId;
+        try { ChatChanged?.Invoke(chatId); } catch { }
+    }
+
+    public static string NewChatId() => "c" + DateTimeOffset.Now.ToString("yyyyMMddHHmmss") + Random.Shared.Next(1000, 9999);
+
+    // ===================================================================== token pacing
+
+    /// <summary>
+    /// Before Gruby itself injects something (task announcements etc.), wait if the Live model is close to its
+    /// tokens-per-minute budget. The user's own speech is never delayed.
+    /// </summary>
+    private async Task PaceLiveAsync()
+    {
+        var s = _settings();
+        var model = _sessionModel ?? _liveModel();
+        long perTurn = Math.Max(4_000, _usage.LastLivePromptTokens(model));
+        var delay = _usage.DelayForBudget(model, perTurn, s.LiveTokensPerMinute);
+        if (delay <= TimeSpan.Zero) return;
+        if (delay > TimeSpan.FromSeconds(60)) delay = TimeSpan.FromSeconds(60);
+        Log.Info("brain", $"Pacing a system message by {delay.TotalSeconds:0}s to stay under {s.LiveTokensPerMinute:N0} TPM");
+        await Task.Delay(delay).ConfigureAwait(false);
+    }
+
+    private void CheckTpm()
+    {
+        var s = _settings();
+        if (s.LiveTokensPerMinute <= 0) return;
+        var used = _usage.InputTokensLastMinute(_sessionModel ?? _liveModel());
+        if (used > 0.85 * s.LiveTokensPerMinute && DateTimeOffset.Now - _lastTpmWarning > TimeSpan.FromMinutes(2))
+        {
+            _lastTpmWarning = DateTimeOffset.Now;
+            Raise($"Heads-up: {used:N0} of {s.LiveTokensPerMinute:N0} tokens used this minute. Long screen sessions burn through it fastest.", NoticeKind.Warning);
+        }
     }
 
     // ===================================================================== misc
@@ -574,7 +673,6 @@ public sealed class GrubyBrain : IAsyncDisposable
         try { NoticeRaised?.Invoke(new Notice(message, kind)); } catch { }
     }
 
-    private static string NewConversationId() => "c" + DateTimeOffset.Now.ToString("yyyyMMddHHmmss") + Random.Shared.Next(1000, 9999);
 
     public async ValueTask DisposeAsync()
     {
