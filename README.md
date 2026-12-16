@@ -1,7 +1,7 @@
 <p align="center"><img src="src/Gruby.App/Assets/gruby.png" width="120"></p>
 
 # Gruby: your slightly questionable desktop best friend
-
+WARNING!:i did not copy skydive from openai or anything this was my idea in 2025 just finishing it now no hate or anything just finishng my idea.
 **By [Exp_studio](https://github.com/Expstudiooficial)** · Windows 10/11 · free and open source
 
 Gruby is a voice-first AI companion that lives in your tray. Say **"Hey Gruby"** (or press **Ctrl+Alt+G**) and just talk to it. It can:
@@ -52,4 +52,4 @@ Built in C#/.NET 10 (WPF). ⚠️ This is an early preview: expect rough edges a
 ## License
 See [LICENSE](LICENSE).
 
-be aware he can roast lol
+be aware he can roast lol  also to be fine vitch this ima share my name vitch yall im Andrej 
