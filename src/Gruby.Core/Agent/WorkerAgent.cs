@@ -100,8 +100,9 @@ public sealed class WorkerAgent
         int nudges = 0;
         long lastPromptTokens = 0;
         var changedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var failures = new Dictionary<string, int>();   // identical failing calls → loop breaker
 
-        run.ReportProgress($"Worker started on {model}.");
+        run.ReportProgress("🚀 Started");
         for (int step = 1; step <= _options.MaxSteps(); step++)
         {
             ct.ThrowIfCancellationRequested();
@@ -126,7 +127,7 @@ public sealed class WorkerAgent
 
             if (_usage is not null && _options.TokensPerMinute() is var tpm and > 0)
                 await _usage.WaitForBudgetAsync(model, Math.Max(lastPromptTokens, 4_000), tpm, ct,
-                    wait => run.ReportProgress($"Pacing to stay under {tpm:N0} tokens/minute (waiting {wait.TotalSeconds:0}s).")).ConfigureAwait(false);
+                    wait => run.ReportProgress($"⏳ Pacing to stay under {tpm:N0} tokens/min")).ConfigureAwait(false);
 
             JsonObject response;
             try { response = await _client.GenerateAsync(model, request, ct).ConfigureAwait(false); }
@@ -146,6 +147,8 @@ public sealed class WorkerAgent
             var total = usage?["totalTokenCount"]?.GetValue<long>() ?? 0;
             run.AddTokens(total);
             run.IncrementStep();
+            if (step == _options.MaxSteps() - 2)
+                contents.Add(GeminiRestClient.UserText("[Runtime] Only 2 steps left. Wrap up now and call finish_task with an honest summary of what is and isn't done."));
             // run.Task is the manager's live object, so TokensUsed already includes this call.
             if (task.TokensUsed > task.TokenBudget && task.TokenBudget > 0)
                 return new TaskOutcome(false, $"Stopped: the task used its token budget ({task.TokenBudget:N0}).",
@@ -199,7 +202,7 @@ public sealed class WorkerAgent
                 else if (name == "ask_user")
                 {
                     var q = args.Str("question");
-                    run.ReportProgress("Asked the user: " + q);
+                    run.ReportProgress("❓ Asked you: " + Truncate(q, 160));
                     var answer = await run.AskUserAsync(q, _options.AskUserTimeout).ConfigureAwait(false);
                     responseJson = answer is null
                         ? new JsonObject { ["ok"] = false, ["error"] = "No answer yet (timed out). Make a sensible, reversible choice and note it, or finish with what you have." }
@@ -209,6 +212,11 @@ public sealed class WorkerAgent
                 {
                     var result = await _tools.InvokeAsync(name, args, caller, ct, task.WorkingDirectory, msg => run.ReportProgress(msg)).ConfigureAwait(false);
                     responseJson = result.ToResponseJson();
+                    if (name != "report_progress") run.ReportProgress(ActivityLine(name, args, result.Ok, result.Error));
+                    var sig = name + "|" + args.ToJsonString();
+                    if (!result.Ok && (failures[sig] = failures.GetValueOrDefault(sig) + 1) >= 3)
+                        responseJson["note"] = "This exact call has now failed 3 times. Do NOT repeat it: try a different approach, inspect the problem first, " +
+                                               "or call finish_task with success=false and an honest explanation.";
                     TrimLargeStrings(responseJson, _options.MaxToolOutputChars);
                     if (result.Ok && name is "write_file" or "edit_file" && responseJson["path"] is JsonValue pv) changedFiles.Add(pv.GetValue<string>());
                     foreach (var img in result.Images)
@@ -232,6 +240,37 @@ public sealed class WorkerAgent
             }
         }
         return new TaskOutcome(false, $"Stopped after the maximum of {_options.MaxSteps()} steps without finishing.", null, changedFiles.ToList(), "max_steps");
+    }
+
+    /// <summary>One readable timeline line per worker action, e.g. "✓ Wrote primes.py" / "✗ Ran: pytest — exit code 1".</summary>
+    public static string ActivityLine(string tool, JsonObject a, bool ok, string? error)
+    {
+        static string F(string? p) => string.IsNullOrEmpty(p) ? "" : Path.GetFileName(p.TrimEnd('/', '\\')) is { Length: > 0 } n ? n : p;
+        string what = tool switch
+        {
+            "read_file" => "Read " + F(a.Str("path")),
+            "write_file" => "Wrote " + F(a.Str("path")),
+            "edit_file" => "Edited " + F(a.Str("path")),
+            "list_directory" => "Listed " + F(a.Str("path", ".")),
+            "search_files" or "grep" => "Searched for “" + Truncate(a.Str("pattern", a.Str("query")), 40) + "”",
+            "create_directory" => "Created folder " + F(a.Str("path")),
+            "delete_path" => "Deleted " + F(a.Str("path")),
+            "move_path" or "copy_path" => (tool == "move_path" ? "Moved " : "Copied ") + F(a.Str("source", a.Str("path"))),
+            "run_terminal" => "Ran: " + Truncate(a.Str("command"), 70),
+            "fetch_url" => "Opened " + Truncate(a.Str("url"), 60),
+            "look" => "Looked at the screen",
+            "mouse" => a.Str("action", "click") switch
+            {
+                "scroll" => "Scrolled", "click" => "Clicked", "double_click" => "Double-clicked", "right_click" => "Right-clicked",
+                "drag" => "Dragged", "move" => "Moved the pointer", var x => "Mouse: " + x,
+            },
+            "keyboard" => a.Str("action") == "type" ? "Typed text" : "Pressed " + Truncate(a.Str("name", a.Str("keys")), 30),
+            "window" => "Window: " + a.Str("action"),
+            "app" => "Opened " + Truncate(a.Str("name", a.Str("target")), 40),
+            "zip_archive" => "Zipped " + F(a.Str("path", a.Str("source"))),
+            _ => tool.Replace('_', ' '),
+        };
+        return ok ? "✓ " + what : "✗ " + what + (string.IsNullOrWhiteSpace(error) ? "" : " — " + Truncate(error!, 120));
     }
 
     private static string WorkspaceNote(AgentTask t) =>

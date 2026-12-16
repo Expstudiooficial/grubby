@@ -156,3 +156,15 @@ public class ProtocolAndSettingsTests
         Assert.False(fresh.ScreenVideo);
     }
 }
+
+public class WorkerTimelineTests
+{
+    [Fact]
+    public void Activity_lines_are_short_and_readable()
+    {
+        Assert.Equal("✓ Wrote primes.py", Gruby.Core.Agent.WorkerAgent.ActivityLine("write_file", new JsonObject { ["path"] = "C:/x/primes/primes.py" }, true, null));
+        Assert.Equal("✓ Scrolled", Gruby.Core.Agent.WorkerAgent.ActivityLine("mouse", new JsonObject { ["action"] = "scroll" }, true, null));
+        var bad = Gruby.Core.Agent.WorkerAgent.ActivityLine("run_terminal", new JsonObject { ["command"] = "pytest -q" }, false, "exit code 1");
+        Assert.Equal("✗ Ran: pytest -q — exit code 1", bad);
+    }
+}

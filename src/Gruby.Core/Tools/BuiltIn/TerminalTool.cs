@@ -36,7 +36,10 @@ public static class TerminalTool
                 var (risk, reason) = CommandRiskClassifier.Classify(command);
                 if (await ctx.RequireAsync("run_terminal", risk, $"Run command ({reason}): {command}", "cmd:" + command) is { } denied) return denied;
 
-                var wd = a.StrOrNull("working_directory") ?? ctx.WorkingDirectory ?? defaultDir();
+                var baseDir = ctx.WorkingDirectory ?? defaultDir();
+                var wd = a.StrOrNull("working_directory") is { Length: > 0 } req
+                    ? (Path.IsPathRooted(Environment.ExpandEnvironmentVariables(req)) ? Environment.ExpandEnvironmentVariables(req) : Path.GetFullPath(Path.Combine(baseDir, req)))
+                    : baseDir;
                 wd = Path.GetFullPath(Environment.ExpandEnvironmentVariables(wd));
                 if (!Directory.Exists(wd)) return ToolResult.Fail("Working directory does not exist: " + wd);
                 var timeout = TimeSpan.FromSeconds(a.Int("timeout_seconds", 120));

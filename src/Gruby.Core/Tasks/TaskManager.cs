@@ -242,6 +242,16 @@ public sealed class TaskManager : IDisposable
     {
         Mutate(id, x =>
         {
+            // Collapse repeats ("✓ Edited app.py" ×3) instead of flooding the timeline.
+            var last = x.Progress.Count > 0 ? x.Progress[^1] : null;
+            var bare = System.Text.RegularExpressions.Regex.Replace(last?.Message ?? "", @" \(×\d+\)$", "");
+            if (last is not null && bare == message)
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(last.Message, @"\(×(\d+)\)$");
+                last.Message = message + $" (×{(m.Success ? int.Parse(m.Groups[1].Value) + 1 : 2)})";
+                last.Time = DateTimeOffset.Now;
+                return;
+            }
             x.Progress.Add(new TaskProgressEntry { Time = DateTimeOffset.Now, Message = message });
             if (x.Progress.Count > 200) x.Progress.RemoveRange(0, x.Progress.Count - 200);
         });
