@@ -31,7 +31,11 @@ To open the chat, memory and settings later, search **"Gruby"** in Windows Searc
 Gruby keeps the conversation going with a rolling summary instead of re-sending the whole history. That keeps each voice turn to about 4–5k tokens, well inside the free tier (65K tokens/min for `gemini-4-live`). The **Usage** tab shows live token meters.
 
 ## Troubleshooting
-- **"Hey Gruby" does nothing:** use **Ctrl+Alt+G**, check the tray pop-up, and install the *English (US)* speech pack (Windows Settings → Time & language → Speech).
+- **"Hey Gruby" does nothing:** use **Ctrl+Alt+G** for now, and check the tray pop-up. Then install the English speech pack by running this in **PowerShell as Administrator** and restarting Gruby:
+  ```powershell
+  Add-WindowsCapability -Online -Name Language.Speech~~~en-US~0.0.1.0
+  ```
+  Also check Windows Settings → Privacy & security → Microphone → *Let desktop apps access your microphone* is **On**.
 - **Logs:** `%LOCALAPPDATA%\Gruby\logs\gruby.log`
 
 ## Build from source

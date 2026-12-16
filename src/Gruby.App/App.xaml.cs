@@ -68,7 +68,7 @@ public partial class App : System.Windows.Application
             ConfirmationBroker = broker,
             Microphone = new WasapiMicrophone(),
             Speaker = new WasapiSpeaker(),
-            WakeWord = new SapiWakeWordDetector(),
+            WakeWord = PickWakeWord(),
             Screen = screen, Input = input, Windows = windows, Apps = apps,
             System = new WindowsSystemControl(),
             Uia = new UiaAutomation(input),
@@ -117,6 +117,18 @@ public partial class App : System.Windows.Application
 
         if (!background) OpenDashboard(host.GetApiKey() is null ? "settings" : "chat");
         else if (host.GetApiKey() is null) _tray.Balloon("Gruby", "Add your Gemini API key: open Gruby from the Start menu.");
+    }
+
+    /// <summary>Classic SAPI first (works on English Windows); else the modern engine that uses the Language.Speech pack.</summary>
+    private static Gruby.Core.Platform.IWakeWordDetector PickWakeWord()
+    {
+        var sapi = new SapiWakeWordDetector();
+        if (sapi.IsAvailable) return sapi;
+        Log.Warn("wake", "SAPI: " + sapi.UnavailableReason + " Trying the Windows speech engine.");
+        var winrt = new WinRtWakeWordDetector();
+        if (winrt.IsAvailable) return winrt;
+        Log.Warn("wake", "WinRT: " + winrt.UnavailableReason);
+        return sapi;
     }
 
     private void ApplySystemSettings()
