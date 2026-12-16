@@ -1,0 +1,209 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using Gruby.Core.Diagnostics;
+using Gruby.Core.Platform;
+using static Gruby.Windows.Native.Win32;
+
+namespace Gruby.Windows.Screen;
+
+/// <summary>
+/// GDI screen capture (BitBlt with CAPTUREBLT). Windows marked WDA_EXCLUDEFROMCAPTURE (Gruby's own overlay)
+/// are omitted by Windows itself; privacy-excluded windows are blacked out before encoding.
+/// </summary>
+public sealed class GdiScreenCapture : IScreenCapture
+{
+    public IReadOnlyList<MonitorInfo> Monitors()
+    {
+        var list = new List<MonitorInfo>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr h, IntPtr dc, ref RECT r, IntPtr data) =>
+        {
+            var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+            if (GetMonitorInfo(h, ref mi))
+            {
+                double scale = 1.0;
+                try { if (GetDpiForMonitor(h, 0, out var dx, out _) == 0) scale = dx / 96.0; } catch { }
+                list.Add(new MonitorInfo(list.Count, mi.szDevice, ToRect(mi.rcMonitor), ToRect(mi.rcWork), (mi.dwFlags & 1) != 0, scale));
+            }
+            return true;
+        }, IntPtr.Zero);
+        // primary first, then left-to-right
+        var ordered = list.OrderByDescending(m => m.IsPrimary).ThenBy(m => m.Bounds.X).ThenBy(m => m.Bounds.Y).ToList();
+        return ordered.Select((m, i) => m with { Index = i }).ToList();
+    }
+
+    private static ScreenRect ToRect(RECT r) => new(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+
+    public CapturedImage Capture(CaptureTarget target, int monitorIndex, ScreenRect? region, int maxWidth, int jpegQuality, IReadOnlyList<ScreenRect> redactions)
+    {
+        var mons = Monitors();
+        ScreenRect rect;
+        string desc;
+        switch (target)
+        {
+            case CaptureTarget.Region when region is { } rg:
+                rect = rg; desc = "region"; break;
+            case CaptureTarget.Monitor:
+                var m = monitorIndex < mons.Count ? mons[monitorIndex] : mons[0];
+                rect = m.Bounds; desc = $"monitor {m.Index}{(m.IsPrimary ? " (primary)" : "")}"; break;
+            case CaptureTarget.AllMonitors:
+                var (vx, vy, vw, vh) = VirtualScreen();
+                rect = new ScreenRect(vx, vy, vw, vh); desc = $"all {mons.Count} monitors"; break;
+            default:
+                var fg = GetForegroundWindow();
+                var fr = FrameBounds(fg);
+                rect = ToRect(fr);
+                var title = WindowText(fg);
+                // clip to the virtual screen; fall back to the monitor if the window is degenerate
+                var (ax, ay, aw, ah) = VirtualScreen();
+                rect = rect.Intersect(new ScreenRect(ax, ay, aw, ah));
+                if (rect.Width < 50 || rect.Height < 50)
+                {
+                    var mm = mons.FirstOrDefault(x => x.IsPrimary) ?? mons[0];
+                    rect = mm.Bounds; desc = "primary monitor (no usable active window)";
+                }
+                else desc = $"active window \"{title}\"";
+                break;
+        }
+
+        using var full = CaptureBitmap(rect);
+        using (var g = Graphics.FromImage(full))
+        {
+            foreach (var red in redactions)
+            {
+                var ir = red.Intersect(rect);
+                if (ir.IsEmpty) continue;
+                g.FillRectangle(Brushes.Black, ir.X - rect.X, ir.Y - rect.Y, ir.Width, ir.Height);
+                using var f = new Font("Segoe UI", 14, FontStyle.Bold);
+                g.DrawString("[private]", f, Brushes.Gray, ir.X - rect.X + 8, ir.Y - rect.Y + 8);
+            }
+        }
+        Bitmap output = full;
+        Bitmap? scaled = null;
+        if (rect.Width > maxWidth)
+        {
+            var h = (int)Math.Round(rect.Height * (double)maxWidth / rect.Width);
+            scaled = new Bitmap(maxWidth, Math.Max(1, h), PixelFormat.Format24bppRgb);
+            using var g = Graphics.FromImage(scaled);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(full, 0, 0, scaled.Width, scaled.Height);
+            output = scaled;
+        }
+        try
+        {
+            var jpeg = EncodeJpeg(output, jpegQuality);
+            return new CapturedImage(jpeg, output.Width, output.Height, rect, desc);
+        }
+        finally { scaled?.Dispose(); }
+    }
+
+    public static Bitmap CaptureBitmap(ScreenRect rect)
+    {
+        var bmp = new Bitmap(Math.Max(1, rect.Width), Math.Max(1, rect.Height), PixelFormat.Format24bppRgb);
+        using var g = Graphics.FromImage(bmp);
+        var hdcDest = g.GetHdc();
+        var hdcSrc = GetDC(IntPtr.Zero);
+        try { BitBlt(hdcDest, 0, 0, rect.Width, rect.Height, hdcSrc, rect.X, rect.Y, SRCCOPY | CAPTUREBLT); }
+        finally
+        {
+            ReleaseDC(IntPtr.Zero, hdcSrc);
+            g.ReleaseHdc(hdcDest);
+        }
+        return bmp;
+    }
+
+    public static byte[] EncodeJpeg(Bitmap bmp, int quality)
+    {
+        var codec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
+        using var ep = new EncoderParameters(1);
+        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+        using var ms = new MemoryStream();
+        bmp.Save(ms, codec, ep);
+        return ms.ToArray();
+    }
+
+    /// <summary>StretchBlt (HALFTONE) straight into a tiny bitmap, then grayscale. ~1 ms.</summary>
+    public byte[] Thumbnail(ScreenRect rect, int width, int height)
+    {
+        if (rect.IsEmpty) return new byte[width * height];
+        var screenDc = GetDC(IntPtr.Zero);
+        var memDc = CreateCompatibleDC(screenDc);
+        var hbmp = CreateCompatibleBitmap(screenDc, width, height);
+        var old = SelectObject(memDc, hbmp);
+        try
+        {
+            SetStretchBltMode(memDc, HALFTONE);
+            StretchBlt(memDc, 0, 0, width, height, screenDc, rect.X, rect.Y, rect.Width, rect.Height, SRCCOPY | CAPTUREBLT);
+            SelectObject(memDc, old);
+            using var bmp = Image.FromHbitmap(hbmp);
+            using var bmp24 = bmp.Clone(new Rectangle(0, 0, width, height), PixelFormat.Format24bppRgb);
+            var data = bmp24.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            try
+            {
+                var gray = new byte[width * height];
+                var row = new byte[data.Stride];
+                for (int y = 0; y < height; y++)
+                {
+                    Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, data.Stride);
+                    for (int x = 0; x < width; x++)
+                    {
+                        int b = row[x * 3], gch = row[x * 3 + 1], r = row[x * 3 + 2];
+                        gray[y * width + x] = (byte)((r * 77 + gch * 150 + b * 29) >> 8);
+                    }
+                }
+                return gray;
+            }
+            finally { bmp24.UnlockBits(data); }
+        }
+        finally
+        {
+            DeleteObject(hbmp);
+            DeleteDC(memDc);
+            ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
+    /// <summary>On-device OCR via Windows.Media.Ocr (no network).</summary>
+    public async Task<string?> RecognizeTextAsync(ScreenRect rect, CancellationToken ct)
+    {
+        try
+        {
+            var engine = global::Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
+            if (engine is null) return null;
+            using var bmp = CaptureBitmap(rect);
+            Bitmap src = bmp;
+            Bitmap? scaled = null;
+            var max = (int)global::Windows.Media.Ocr.OcrEngine.MaxImageDimension;
+            if (bmp.Width > max || bmp.Height > max)
+            {
+                var s = Math.Min((double)max / bmp.Width, (double)max / bmp.Height);
+                scaled = new Bitmap(bmp, (int)(bmp.Width * s), (int)(bmp.Height * s));
+                src = scaled;
+            }
+            byte[] png;
+            using (var ms = new MemoryStream()) { src.Save(ms, ImageFormat.Png); png = ms.ToArray(); }
+            scaled?.Dispose();
+
+            using var ras = new global::Windows.Storage.Streams.InMemoryRandomAccessStream();
+            using (var writer = new global::Windows.Storage.Streams.DataWriter(ras.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(png);
+                await writer.StoreAsync().AsTask(ct);
+                await writer.FlushAsync().AsTask(ct);
+                writer.DetachStream();
+            }
+            ras.Seek(0);
+            var decoder = await global::Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(ras).AsTask(ct);
+            using var soft = await decoder.GetSoftwareBitmapAsync().AsTask(ct);
+            var result = await engine.RecognizeAsync(soft).AsTask(ct);
+            return string.Join("\n", result.Lines.Select(l => l.Text));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("ocr", "OCR failed: " + ex.Message);
+            return null;
+        }
+    }
+}
