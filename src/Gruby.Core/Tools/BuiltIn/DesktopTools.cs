@@ -435,6 +435,19 @@ public static class DesktopTools
         }
 
         var (px, py) = target!.Value;
+        // Model coordinates are a few pixels off on small targets (play buttons, icons, close boxes): snap to the
+        // real control at or right next to the requested point, so the click lands on its center.
+        string? snapped = null;
+        if (elementId is null && a.ContainsKey("x") && d.Uia is not null && action is "click" or "double_click" or "right_click")
+        {
+            int radius = Math.Clamp((win?.Bounds.Width ?? 1600) / 45, 18, 48);
+            var hit = await Task.Run(() => d.Uia.SnapToControl(win?.Handle ?? 0, px, py, radius), ctx.CancellationToken);
+            if (hit is { } h && (h.x, h.y) != (px, py))
+            {
+                (px, py) = (h.x, h.y);
+                snapped = string.IsNullOrWhiteSpace(h.name) ? "nearest button" : h.name;
+            }
+        }
         bool ghost = s.GhostCursor && d.Cursor is not null;
         if (ghost)
         {
@@ -461,6 +474,7 @@ public static class DesktopTools
                     if (changed is { } ch) res["changed"] = ch;
                     if (!win.IsForeground) res["window"] = win.Title + " (behind the user's window)";
                     if (note is not null) res["note"] = note;
+                    if (snapped is not null) res["snapped_to"] = snapped;
                     return ToolResult.Success(res);
                 }
                 note = "That app ignored background input, so I used the real mouse for a split second.";
@@ -490,7 +504,7 @@ public static class DesktopTools
             finally { if (hold is not null) input.KeyUp(hold); }
             if (action is not ("move" or "down") && userPos != (px, py)) input.MoveMouse(userPos.x, userPos.y);
             if (ghost) d.Cursor!.Pulse(action);
-        }, note, "real mouse", restoreFocus: action is not ("move" or "down"));
+        }, snapped is null ? note : $"{note} Snapped to: {snapped}.".Trim(), "real mouse", restoreFocus: action is not ("move" or "down"));
     }
 
     /// <summary>Returns "accessibility" / "background" when the action was delivered without the real mouse, else null.</summary>

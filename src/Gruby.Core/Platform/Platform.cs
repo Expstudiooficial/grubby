@@ -135,6 +135,8 @@ public interface IUiAutomation
     (bool ok, string message) SetValue(int elementId, string value);
     /// <summary>Press the actionable element at a screen point inside <paramref name="window"/> (works behind other windows).</summary>
     (bool ok, string message) InvokeAt(long window, int x, int y) => (false, "unsupported");
+    /// <summary>The nearest real control (button, link, tab…) at or within <paramref name="radius"/> px of a point: its center and name.</summary>
+    (int x, int y, string name)? SnapToControl(long window, int x, int y, int radius) => null;
     /// <summary>Scroll the scrollable area at a screen point inside <paramref name="window"/>; notches &gt; 0 = down/right.</summary>
     (bool ok, string message) ScrollAt(long window, int x, int y, int notches, bool horizontal) => (false, "unsupported");
 }

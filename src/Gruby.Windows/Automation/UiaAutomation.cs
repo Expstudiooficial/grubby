@@ -172,6 +172,41 @@ public sealed class UiaAutomation : IUiAutomation
         return false;
     }
 
+    public (int x, int y, string name)? SnapToControl(long window, int x, int y, int radius)
+    {
+        try
+        {
+            var walker = TreeWalker.ControlViewWalker;
+            (int x, int y, string name)? best = null;
+            double bestD = double.MaxValue;
+            var probes = new List<(int dx, int dy)> { (0, 0) };
+            foreach (var f in new[] { 0.5, 1.0 })
+                for (int k = 0; k < 8; k++)
+                    probes.Add(((int)(radius * f * Math.Cos(k * Math.PI / 4)), (int)(radius * f * Math.Sin(k * Math.PI / 4))));
+            foreach (var (dx, dy) in probes)
+            {
+                AutomationElement? el;
+                try { el = AutomationElement.FromPoint(new System.Windows.Point(x + dx, y + dy)); } catch { continue; }
+                if (el is null || (window != 0 && !BelongsTo(el, window))) continue;
+                for (int i = 0; el is not null && i < 4; i++, el = walker.GetParent(el))
+                {
+                    var info = el.Current;
+                    if (!Pressable.Contains(info.ControlType) || !info.IsEnabled || info.IsOffscreen) continue;
+                    var r = info.BoundingRectangle;
+                    if (r.IsEmpty || r.Width > 600 || r.Height > 300) break; // a big pane isn't a "button"
+                    // distance from the requested point to the control's rectangle (0 = inside)
+                    double ddx = Math.Max(Math.Max(r.Left - x, 0), x - r.Right), ddy = Math.Max(Math.Max(r.Top - y, 0), y - r.Bottom);
+                    double dist = Math.Sqrt(ddx * ddx + ddy * ddy);
+                    if (dist < bestD) { bestD = dist; best = ((int)(r.Left + r.Width / 2), (int)(r.Top + r.Height / 2), info.Name); }
+                    break;
+                }
+                if (bestD == 0 && dx == 0 && dy == 0) break; // the point is already on a control
+            }
+            return bestD <= radius ? best : null;
+        }
+        catch { return null; }
+    }
+
     public (bool ok, string message) InvokeAt(long window, int x, int y)
     {
         try
