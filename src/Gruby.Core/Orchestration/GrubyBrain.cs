@@ -204,7 +204,12 @@ public sealed class GrubyBrain : IAsyncDisposable
             ActiveChanged?.Invoke(true);
             _wake?.Stop();
             EnsureMicState();
-            try { _speaker?.Start(_settings().OutputDeviceId); } catch (Exception ex) { Log.Error("audio", "Speaker start failed", ex); }
+            try
+            {
+                _speaker?.Start(_settings().OutputDeviceId);
+                if (_settings().WakeSound) _speaker?.Enqueue(Gruby.Core.Audio.Earcons.Wake()); // instant "I heard you"
+            }
+            catch (Exception ex) { Log.Error("audio", "Speaker start failed", ex); }
             SetState(BrainState.Connecting);
 
             var model = _liveModel();
@@ -242,9 +247,7 @@ public sealed class GrubyBrain : IAsyncDisposable
             catch (Exception ex)
             {
                 Log.Error("brain", "Could not start Live session", ex);
-                Raise(ex is LiveFatalException lf && lf.Kind == LiveCloseKind.AuthError
-                    ? "Gemini rejected the API key. Check it in Settings."
-                    : $"Couldn't reach Gemini Live: {ex.Message}", NoticeKind.Error);
+                Raise(FriendlyError(ex), NoticeKind.Error);
                 await DeactivateCoreAsync("connect failed", summarize: false).ConfigureAwait(false);
                 SetState(BrainState.Error);
             }
@@ -281,19 +284,38 @@ public sealed class GrubyBrain : IAsyncDisposable
         if (summarize) { var chat = _conversationId; _ = Task.Run(() => SummarizeChatAsync(chat)); }
     }
 
+    /// <summary>Turns connection errors into something a person can act on (no raw socket codes).</summary>
+    internal static string FriendlyError(Exception ex, bool connected = false)
+    {
+        var m = ex.Message;
+        var l = m.ToLowerInvariant();
+        if (ex is LiveFatalException { Kind: LiveCloseKind.AuthError })
+            return l.Contains("expired") ? m : "Gemini rejected the API key. Check it in Settings → Gemini API key.";
+        if (ex is LiveFatalException { Kind: LiveCloseKind.QuotaExceeded })
+            return "Gemini's free quota is used up for now. Try again in a minute (or tomorrow if the daily limit is hit).";
+        if (ex is HttpRequestException || ex is System.Net.WebSockets.WebSocketException || l.Contains("no such host") ||
+            l.Contains("unable to connect") || l.Contains("name or service not known") || l.Contains("network"))
+            return "I can't reach Google's servers. Check your internet connection, then say “Hey Gruby” again.";
+        if (l.Contains("1011") || l.Contains("internal") || l.Contains("unavailable") || l.Contains("503") || l.Contains("overloaded"))
+            return "Gemini Live is having a moment on Google's side. Say “Hey Gruby” again in a few seconds.";
+        if (l.Contains("not found") && l.Contains("model"))
+            return "That Live model isn't available for this key. Pick another one in Settings (or leave it on auto).";
+        return (connected ? "Lost the connection to Gemini Live" : "Couldn't connect to Gemini Live") + ". Say “Hey Gruby” to try again. (" + m + ")";
+    }
+
     private void OnSessionClosed(LiveCloseKind kind, string message)
     {
         if (kind == LiveCloseKind.Requested) return;
         Log.Warn("brain", $"Live session closed: {kind} {message}");
         switch (kind)
         {
-            case LiveCloseKind.AuthError: Raise("Gemini rejected the API key. Check it in Settings.", NoticeKind.Error); break;
+            case LiveCloseKind.AuthError: Raise(FriendlyError(new LiveFatalException(kind, message)), NoticeKind.Error); break;
             case LiveCloseKind.QuotaExceeded:
                 Raise(_usage.InputTokensLastMinute(_sessionModel ?? _liveModel()) > 0.8 * Math.Max(1, _settings().LiveTokensPerMinute)
                     ? "Hit Gemini Live's tokens-per-minute limit. Give me a few seconds, then say \"Hey Gruby\" again — we'll pick up right where we left off."
                     : "Gemini Live quota is used up for now. Background tasks may still run.", NoticeKind.Error);
                 break;
-            case LiveCloseKind.Failed: Raise("Lost the connection to Gemini Live: " + message, NoticeKind.Error); break;
+            case LiveCloseKind.Failed: Raise(FriendlyError(new LiveFatalException(kind, message), connected: true), NoticeKind.Error); break;
         }
         _ = DeactivateAsync("session closed: " + kind);
     }

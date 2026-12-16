@@ -463,6 +463,7 @@ public partial class DashboardWindow : Window
         };
         p.Children.Add(train);
         Slider(p, "Wake sensitivity", 0, 1, e.WakeWordSensitivity, v => e.WakeWordSensitivity = v);
+        Check(p, "Play a short sound when Gruby hears his name", e.WakeSound, v => e.WakeSound = v);
         var mics = _host.Platform.Microphone?.Devices() ?? Array.Empty<Gruby.Core.Platform.AudioDevice>();
         Combo(p, "Microphone", new[] { "System default" }.Concat(mics.Select(m => m.Name)).ToArray(),
             mics.FirstOrDefault(m => m.Id == e.MicrophoneDeviceId)?.Name ?? "System default", v => e.MicrophoneDeviceId = mics.FirstOrDefault(m => m.Name == v)?.Id);

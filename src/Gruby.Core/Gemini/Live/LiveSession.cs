@@ -123,6 +123,9 @@ public sealed class LiveSession : IAsyncDisposable
 
     public void ForgetResumeHandle() { ResumeHandle = null; }
 
+    /// <summary>Whether the latest setup attempt asked the server to resume an earlier conversation.</summary>
+    private bool _lastSetupResumed;
+
     public async Task StartAsync(CancellationToken ct)
     {
         _wantConnected = true;
@@ -140,6 +143,14 @@ public sealed class LiveSession : IAsyncDisposable
                 return;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { SetState(LiveState.Disconnected); throw; }
+            catch (LiveFatalException ex) when (_lastSetupResumed && ex.Kind == LiveCloseKind.Failed)
+            {
+                // The server no longer knows the conversation we tried to resume (expired / not found). That's not
+                // fatal: start a fresh session right away; the setup factory restores continuity from the chat summary.
+                Log.Info("live", $"Resume rejected ({ex.Message}); starting a fresh session.");
+                ResumeHandle = null;
+                if (attempt >= MaxReconnectAttempts) { _wantConnected = false; SetState(LiveState.Disconnected); if (initial) throw; Closed?.Invoke(ex.Kind, ex.Message); return; }
+            }
             catch (LiveFatalException ex)
             {
                 _wantConnected = false;
@@ -151,6 +162,12 @@ public sealed class LiveSession : IAsyncDisposable
             catch (Exception ex)
             {
                 Log.Warn("live", $"Connect attempt {attempt} failed: {ex.Message}");
+                if (_lastSetupResumed && IsResumeRejection(ex.Message))
+                {
+                    Log.Info("live", "Resumption handle no longer valid; starting a fresh session.");
+                    ResumeHandle = null;
+                    if (attempt < MaxReconnectAttempts) continue;
+                }
                 // Right after a stop the server can still hold the old connection for this handle
                 // ("already connected to an existing client"). Don't wait for it: start a fresh session at once;
                 // the caller's setup factory rebuilds continuity (summary + recent turns) when handle == null.
@@ -191,6 +208,7 @@ public sealed class LiveSession : IAsyncDisposable
             await t.ConnectAsync(new Uri(Endpoint), new Dictionary<string, string> { ["x-goog-api-key"] = key }, ct).ConfigureAwait(false);
 
             string? handle = ResumeHandle is not null && DateTimeOffset.Now - ResumeHandleTime < ResumeHandleLifetime ? ResumeHandle : null;
+            _lastSetupResumed = handle is not null;
             var setup = _setupFactory(handle).ToJsonString();
             await t.SendAsync(setup, ct).ConfigureAwait(false);
             _ledger?.Record("gemini-live:setup", setup.Length);
@@ -229,9 +247,21 @@ public sealed class LiveSession : IAsyncDisposable
         finally { _connectLock.Release(); }
     }
 
+    /// <summary>Close reasons that mean "that resumption handle/session is gone", not "your request is bad".</summary>
+    internal static bool IsResumeRejection(string reason)
+    {
+        var r = reason.ToLowerInvariant();
+        if (r.Contains("api key")) return false;
+        return r.Contains("expired") || r.Contains("not found") || r.Contains("resum") || r.Contains("handle") ||
+               r.Contains("precondition") || r.Contains("412") || r.Contains("404") || r.Contains("invalid session") ||
+               r.Contains("session is not") || r.Contains("no longer");
+    }
+
     private static Exception ClassifyClose(int? code, string reason, bool duringSetup)
     {
         var r = reason.ToLowerInvariant();
+        if (r.Contains("api key") && (r.Contains("expired") || r.Contains("renew")))
+            return new LiveFatalException(LiveCloseKind.AuthError, "Your Gemini API key has expired. Create a new one at aistudio.google.com/apikey and paste it into Settings.");
         if (r.Contains("api key") || r.Contains("permission") || r.Contains("unauthenticated") || (code == 1008 && (r.Contains("401") || r.Contains("403"))))
             return new LiveFatalException(LiveCloseKind.AuthError, $"Authentication failed: {reason}");
         if (r.Contains("quota") || r.Contains("resource_exhausted") || r.Contains("resource exhausted") || r.Contains("429"))
@@ -260,7 +290,9 @@ public sealed class LiveSession : IAsyncDisposable
                 msg = await t.ReceiveAsync(ct).ConfigureAwait(false);
                 if (msg is null)
                 {
-                    if (gen != _generation) return; // superseded connection
+                    // Superseded or deliberately torn down (stop / reconnect): a late close from an old socket must not
+                    // be mistaken for a drop and trigger a reconnect that fights the next session.
+                    if (gen != _generation || ct.IsCancellationRequested || !ReferenceEquals(t, _transport)) return;
                     await HandleUnexpectedCloseAsync(t.CloseCode, t.CloseReason ?? "").ConfigureAwait(false);
                     return;
                 }
@@ -287,7 +319,7 @@ public sealed class LiveSession : IAsyncDisposable
         catch (Exception ex)
         {
             Log.Error("live", "Receive loop crashed", ex);
-            if (gen == _generation && _wantConnected) await HandleUnexpectedCloseAsync(null, ex.Message).ConfigureAwait(false);
+            if (gen == _generation && _wantConnected && ReferenceEquals(t, _transport)) await HandleUnexpectedCloseAsync(null, ex.Message).ConfigureAwait(false);
         }
     }
 
@@ -313,6 +345,13 @@ public sealed class LiveSession : IAsyncDisposable
             return;
         }
         var classified = ClassifyClose(code, reason, false);
+        if (classified is LiveFatalException { Kind: LiveCloseKind.Failed } && IsResumeRejection(reason))
+        {
+            Log.Warn("live", $"Session ended by server ({code}: {reason}); reconnecting with a fresh session.");
+            ResumeHandle = null;
+            await ReconnectAsync("session expired").ConfigureAwait(false);
+            return;
+        }
         if (classified is LiveFatalException fatal)
         {
             _wantConnected = false;
@@ -320,7 +359,12 @@ public sealed class LiveSession : IAsyncDisposable
             Closed?.Invoke(fatal.Kind, fatal.Message);
             return;
         }
-        Log.Warn("live", $"Connection dropped ({code}: {reason}); reconnecting with resumption.");
+        if (IsResumeRejection(reason))
+        {
+            Log.Warn("live", $"Session ended by server ({code}: {reason}); reconnecting with a fresh session.");
+            ResumeHandle = null;
+        }
+        else Log.Warn("live", $"Connection dropped ({code}: {reason}); reconnecting with resumption.");
         await ReconnectAsync("drop").ConfigureAwait(false);
     }
 

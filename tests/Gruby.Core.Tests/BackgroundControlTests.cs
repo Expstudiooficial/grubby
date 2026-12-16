@@ -6,6 +6,7 @@ using Gruby.Core.Platform;
 using Gruby.Core.Security;
 using Gruby.Core.Tools;
 using Gruby.Core.Tools.BuiltIn;
+using Gruby.Core.Gemini.Live;
 
 namespace Gruby.Core.Tests;
 
@@ -118,5 +119,97 @@ public class BackgroundControlTests
         Assert.Equal("real input", r.Data?["how"]?.GetValue<string>());
         Assert.Empty(bg.Calls);
         Assert.Equal(2, win.Focuses); // Notepad forward, then the user's window back
+    }
+}
+
+public class LiveResumeTests
+{
+    /// <summary>Fake Live server: accepts fresh sessions, rejects resuming a conversation it has forgotten.</summary>
+    private sealed class FakeServer
+    {
+        public readonly List<string> Setups = new();
+        public string RejectReason = "Requested entity was not found. (session expired)";
+        public ILiveTransport Create() => new Conn(this);
+
+        private sealed class Conn(FakeServer s) : Gruby.Core.Gemini.Live.ILiveTransport
+        {
+            private string? _setup; private bool _sent;
+            public int? CloseCode { get; private set; }
+            public string? CloseReason { get; private set; }
+            public Task ConnectAsync(Uri uri, IReadOnlyDictionary<string, string> headers, CancellationToken ct) => Task.CompletedTask;
+            public Task SendAsync(string json, CancellationToken ct) { if (_setup is null) { _setup = json; s.Setups.Add(json); } return Task.CompletedTask; }
+            public async Task<string?> ReceiveAsync(CancellationToken ct)
+            {
+                if (_setup is not null && _setup.Contains("old-handle")) { CloseCode = 1008; CloseReason = s.RejectReason; return null; }
+                if (!_sent) { _sent = true; return "{\"setupComplete\":{},\"sessionResumptionUpdate\":{\"newHandle\":\"old-handle\",\"resumable\":true}}"; }
+                try { await Task.Delay(Timeout.Infinite, ct); } catch (OperationCanceledException) { }
+                return null;
+            }
+            public Task CloseAsync(CancellationToken ct) => Task.CompletedTask;
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+
+    [Theory]
+    [InlineData("Requested entity was not found.")]
+    [InlineData("Session resumption handle expired")]
+    [InlineData("BidiGenerateContent session expired")]
+    public async Task Expired_resume_handle_falls_back_to_a_fresh_session(string reason)
+    {
+        var server = new FakeServer { RejectReason = reason };
+        await using var live = new Gruby.Core.Gemini.Live.LiveSession("test-model", () => "test-key",
+            h => new JsonObject { ["setup"] = new JsonObject { ["handle"] = h } }, server.Create)
+        { Delay = (_, _) => Task.CompletedTask };
+
+        await live.StartAsync(CancellationToken.None);   // first conversation; server hands out "old-handle"
+        Assert.Equal("old-handle", live.ResumeHandle);
+        await live.StopAsync();
+
+        await live.StartAsync(CancellationToken.None);   // later: server has forgotten it → must not error out
+        Assert.True(live.IsConnected);
+        Assert.Equal(3, server.Setups.Count);
+        Assert.Contains("old-handle", server.Setups[1]);
+        Assert.DoesNotContain("old-handle", server.Setups[2]); // retried fresh, right away
+    }
+
+    [Fact]
+    public async Task Expired_api_key_says_so_plainly()
+    {
+        var server = new FakeServer();
+        await using var live = new Gruby.Core.Gemini.Live.LiveSession("m", () => "k", _ => new JsonObject(), () => new KeyExpired()) { Delay = (_, _) => Task.CompletedTask };
+        var ex = await Assert.ThrowsAsync<Gruby.Core.Gemini.Live.LiveFatalException>(() => live.StartAsync(CancellationToken.None));
+        Assert.Equal(Gruby.Core.Gemini.Live.LiveCloseKind.AuthError, ex.Kind);
+        Assert.Contains("expired", ex.Message);
+    }
+
+    private sealed class KeyExpired : Gruby.Core.Gemini.Live.ILiveTransport
+    {
+        public int? CloseCode => 1008;
+        public string? CloseReason => "API key expired. Please renew the API key.";
+        public Task ConnectAsync(Uri uri, IReadOnlyDictionary<string, string> headers, CancellationToken ct) => Task.CompletedTask;
+        public Task SendAsync(string json, CancellationToken ct) => Task.CompletedTask;
+        public Task<string?> ReceiveAsync(CancellationToken ct) => Task.FromResult<string?>(null);
+        public Task CloseAsync(CancellationToken ct) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}
+
+public class FriendlyErrorTests
+{
+    [Theory]
+    [InlineData("Socket closed during setup (1011): Internal error encountered.", "having a moment")]
+    [InlineData("No such host is known.", "internet")]
+    [InlineData("Socket closed during setup (1006): weird", "Say “Hey Gruby” to try again")]
+    public void Errors_read_like_a_human_wrote_them(string raw, string expected) =>
+        Assert.Contains(expected, Gruby.Core.Orchestration.GrubyBrain.FriendlyError(new IOException(raw)));
+
+    [Fact]
+    public void Wake_sound_is_short_and_quiet()
+    {
+        var pcm = Gruby.Core.Audio.Earcons.Wake();
+        Assert.InRange(pcm.Length / 2 / 24000.0, 0.1, 0.4); // seconds
+        short peak = 0;
+        for (int i = 0; i < pcm.Length; i += 2) peak = Math.Max(peak, Math.Abs((short)(pcm[i] | pcm[i + 1] << 8)));
+        Assert.InRange(peak, 1000, 9000);
     }
 }
