@@ -1,0 +1,179 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Gruby.Core.Diagnostics;
+using Gruby.Core.Security;
+
+namespace Gruby.Core.Config;
+
+public enum ThemeMode { System, Light, Dark }
+public enum ProfanityLevel { Off, Mild, Unfiltered }
+public enum MemoryApprovalMode { Automatic, RequireApproval }
+
+/// <summary>
+/// User-adjustable settings. Note: Gruby's core personality is NOT here on purpose:
+/// it is developer-defined in <see cref="Persona.GrubyPersona"/> and only tunable within bounds
+/// (humor intensity, profanity, voice).
+/// The API key is never stored in this file (see ISecretStore).
+/// </summary>
+public sealed class GrubySettings
+{
+    // --- Models ---------------------------------------------------------------------------
+    /// <summary>Live (conversational) model. Verified available on 2026-12-16: models/gemini-4-live.</summary>
+    public string LiveModel { get; set; } = "gemini-4-live";
+    /// <summary>"auto" picks the newest available Flash-Lite text model from the models list.</summary>
+    public string WorkerModel { get; set; } = "auto";
+    /// <summary>Used for cheap internal jobs (session summaries). "auto" = same as worker.</summary>
+    public string UtilityModel { get; set; } = "auto";
+
+    // --- Voice & personality bounds --------------------------------------------------------
+    public string Voice { get; set; } = "Puck";
+    public string? LanguageCode { get; set; }
+    public int HumorIntensity { get; set; } = 6;          // 0..10
+    public ProfanityLevel Profanity { get; set; } = ProfanityLevel.Mild;
+    public string? UserName { get; set; }
+
+    // --- Wake word & audio -------------------------------------------------------------------
+    public bool WakeWordEnabled { get; set; } = true;
+    public double WakeWordSensitivity { get; set; } = 0.55;  // 0 (strict) .. 1 (eager)
+    public string? MicrophoneDeviceId { get; set; }
+    public string? OutputDeviceId { get; set; }
+    /// <summary>When true the echo gate is disabled (no speaker bleed into the mic).</summary>
+    public bool HeadphonesMode { get; set; }
+    public bool MicrophoneMuted { get; set; }
+
+    // --- Startup & hotkeys ---------------------------------------------------------------------
+    public bool StartWithWindows { get; set; }
+    public string ActivationHotkey { get; set; } = "Ctrl+Alt+G";
+    public string EmergencyStopHotkey { get; set; } = "Ctrl+Alt+Q";
+
+    // --- Overlay ---------------------------------------------------------------------------------
+    public ThemeMode Theme { get; set; } = ThemeMode.Dark;
+    public bool ReducedMotion { get; set; }
+    public double? OverlayLeft { get; set; }
+    public double? OverlayTop { get; set; }
+    public int OverlayAutoHideSeconds { get; set; } = 8;
+    public bool OverlayClickThrough { get; set; }
+
+    // --- Session ---------------------------------------------------------------------------------
+    /// <summary>Seconds of conversational silence before the Live session is closed to save quota.</summary>
+    public int SessionIdleTimeoutSeconds { get; set; } = 30;
+    public bool AnnounceTaskCompletion { get; set; } = true;
+
+    // --- Screen ----------------------------------------------------------------------------------
+    public bool ScreenObservationEnabled { get; set; } = true;
+    public int ScreenshotMaxWidth { get; set; } = 1366;
+    public int JpegQuality { get; set; } = 70;
+    public List<string> ExcludedProcesses { get; set; } = new()
+    {
+        "KeePass", "KeePassXC", "1Password", "Bitwarden", "LastPass", "Dashlane", "ProtonPass"
+    };
+    public List<string> ExcludedWindowTitleKeywords { get; set; } = new() { "password manager", "private browsing", "inprivate" };
+
+    // --- Permissions -------------------------------------------------------------------------------
+    /// <summary>Operations at or below this risk run without asking. High/Critical always ask.</summary>
+    public RiskLevel AutoApproveUpTo { get; set; } = RiskLevel.Medium;
+    public List<string> WorkspaceRoots { get; set; } = new();
+    public bool AllowTerminal { get; set; } = true;
+    public bool AllowDesktopControl { get; set; } = true;
+    public bool AllowNetworkFetch { get; set; } = true;
+    public List<string> BlockedApplications { get; set; } = new();
+
+    // --- Tasks ------------------------------------------------------------------------------------------
+    public int MaxConcurrentTasks { get; set; } = 2;
+    public int DefaultTaskTokenBudget { get; set; } = 600_000;
+    public int MaxStepsPerTask { get; set; } = 80;
+    public string? WorkerThinkingLevel { get; set; }  // null = model default
+
+    // --- Memory -------------------------------------------------------------------------------------
+    public MemoryApprovalMode MemoryApproval { get; set; } = MemoryApprovalMode.Automatic;
+    public bool SummarizeSessions { get; set; } = true;
+
+    // --- Usage ---------------------------------------------------------------------------------------
+    /// <summary>User-configurable ESTIMATES of daily request limits (0 = unknown). Not provider facts.</summary>
+    public Dictionary<string, int> DailyRequestEstimates { get; set; } = new();
+
+    public GrubySettings Clone() =>
+        JsonSerializer.Deserialize<GrubySettings>(JsonSerializer.Serialize(this, SettingsStore.JsonOptions), SettingsStore.JsonOptions)!;
+
+    public void Normalize()
+    {
+        HumorIntensity = Math.Clamp(HumorIntensity, 0, 10);
+        WakeWordSensitivity = Math.Clamp(WakeWordSensitivity, 0, 1);
+        SessionIdleTimeoutSeconds = Math.Clamp(SessionIdleTimeoutSeconds, 10, 600);
+        ScreenshotMaxWidth = Math.Clamp(ScreenshotMaxWidth, 640, 3840);
+        JpegQuality = Math.Clamp(JpegQuality, 30, 95);
+        MaxConcurrentTasks = Math.Clamp(MaxConcurrentTasks, 1, 6);
+        MaxStepsPerTask = Math.Clamp(MaxStepsPerTask, 5, 400);
+        DefaultTaskTokenBudget = Math.Clamp(DefaultTaskTokenBudget, 20_000, 20_000_000);
+        OverlayAutoHideSeconds = Math.Clamp(OverlayAutoHideSeconds, 0, 600);
+        if (AutoApproveUpTo > RiskLevel.Medium) AutoApproveUpTo = RiskLevel.Medium; // High+ always confirm
+        if (string.IsNullOrWhiteSpace(LiveModel)) LiveModel = "gemini-4-live";
+        if (string.IsNullOrWhiteSpace(WorkerModel)) WorkerModel = "auto";
+        if (string.IsNullOrWhiteSpace(Voice)) Voice = "Puck";
+    }
+}
+
+public sealed class SettingsStore
+{
+    public static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private readonly string _path;
+    private readonly object _lock = new();
+    public GrubySettings Current { get; private set; }
+    public event Action<GrubySettings>? Changed;
+
+    public SettingsStore(string path)
+    {
+        _path = path;
+        Current = Load();
+    }
+
+    private GrubySettings Load()
+    {
+        try
+        {
+            if (File.Exists(_path))
+            {
+                var s = JsonSerializer.Deserialize<GrubySettings>(File.ReadAllText(_path), JsonOptions) ?? new GrubySettings();
+                s.Normalize();
+                return s;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("settings", "Settings file unreadable, using defaults (a copy is kept as .bad)", ex);
+            try { File.Copy(_path, _path + ".bad", true); } catch { }
+        }
+        var d = new GrubySettings();
+        d.Normalize();
+        return d;
+    }
+
+    public void Update(Action<GrubySettings> mutate)
+    {
+        GrubySettings snapshot;
+        lock (_lock)
+        {
+            var copy = Current.Clone();
+            mutate(copy);
+            copy.Normalize();
+            Current = copy;
+            Save(copy);
+            snapshot = copy;
+        }
+        Changed?.Invoke(snapshot);
+    }
+
+    private void Save(GrubySettings s)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        var tmp = _path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(s, JsonOptions));
+        File.Move(tmp, _path, overwrite: true);
+    }
+}

@@ -1,0 +1,169 @@
+namespace Gruby.Core.Platform;
+
+/// <summary>Rectangle in physical (per-monitor-DPI-aware) virtual-screen pixels.</summary>
+public readonly record struct ScreenRect(int X, int Y, int Width, int Height)
+{
+    public int Right => X + Width;
+    public int Bottom => Y + Height;
+    public bool Contains(int px, int py) => px >= X && py >= Y && px < Right && py < Bottom;
+    public ScreenRect Intersect(ScreenRect o)
+    {
+        int x1 = Math.Max(X, o.X), y1 = Math.Max(Y, o.Y), x2 = Math.Min(Right, o.Right), y2 = Math.Min(Bottom, o.Bottom);
+        return x2 <= x1 || y2 <= y1 ? default : new ScreenRect(x1, y1, x2 - x1, y2 - y1);
+    }
+    public bool IsEmpty => Width <= 0 || Height <= 0;
+}
+
+public sealed record MonitorInfo(int Index, string DeviceName, ScreenRect Bounds, ScreenRect WorkArea, bool IsPrimary, double Scale);
+
+public sealed record WindowInfo(long Handle, string Title, string ProcessName, int ProcessId, string ClassName, ScreenRect Bounds,
+    bool IsForeground, bool IsMinimized, bool IsMaximized, int MonitorIndex);
+
+public sealed record CapturedImage(byte[] Jpeg, int Width, int Height, ScreenRect SourceRect, string Description);
+
+public enum CaptureTarget { ActiveWindow, Monitor, AllMonitors, Region }
+
+public interface IScreenCapture
+{
+    IReadOnlyList<MonitorInfo> Monitors();
+    /// <summary>Capture and JPEG-encode, scaled so width &lt;= maxWidth. Excluded windows are blacked out.</summary>
+    CapturedImage Capture(CaptureTarget target, int monitorIndex, ScreenRect? region, int maxWidth, int jpegQuality,
+        IReadOnlyList<ScreenRect> redactions);
+    /// <summary>Tiny grayscale thumbnail for change detection (cheap; no encoding).</summary>
+    byte[] Thumbnail(ScreenRect rect, int width, int height);
+    /// <summary>OCR of a rectangle, if the platform offers it. Returns null when OCR is unavailable.</summary>
+    Task<string?> RecognizeTextAsync(ScreenRect rect, CancellationToken ct);
+}
+
+public enum MouseButton { Left, Right, Middle }
+
+public interface IInputController
+{
+    void MoveMouse(int x, int y);
+    void Click(int x, int y, MouseButton button, int clicks);
+    void MouseDown(MouseButton button);
+    void MouseUp(MouseButton button);
+    void Drag(int fromX, int fromY, int toX, int toY, MouseButton button, int durationMs);
+    void Scroll(int x, int y, int deltaClicks, bool horizontal);
+    void TypeText(string text);
+    /// <summary>"ctrl+shift+s", "alt+tab", "enter", "win+r", "f5"...</summary>
+    void PressKeys(string combo, int repeat = 1);
+    /// <summary>Paste text via clipboard (restores previous clipboard text).</summary>
+    void PasteText(string text);
+    (int x, int y) CursorPosition();
+    /// <summary>Release every modifier key and mouse button (used by the emergency stop).</summary>
+    void ReleaseAll();
+}
+
+public interface IWindowManager
+{
+    IReadOnlyList<WindowInfo> ListWindows(bool includeMinimized = true);
+    WindowInfo? Foreground();
+    bool Focus(long handle);
+    bool SetState(long handle, string state); // minimize | maximize | restore
+    bool MoveResize(long handle, int? x, int? y, int? width, int? height);
+    /// <summary>Asks the window to close (WM_CLOSE), letting the app prompt to save.</summary>
+    bool RequestClose(long handle);
+}
+
+public sealed record InstalledApp(string Name, string LaunchTarget, string Source);
+
+public interface IAppLauncher
+{
+    IReadOnlyList<InstalledApp> FindApps(string query, int max = 10);
+    /// <summary>Launch by friendly name, path or URI. Returns process id if known.</summary>
+    Task<(bool ok, string message, int? pid)> LaunchAsync(string nameOrPath, string? arguments, CancellationToken ct);
+    bool OpenWithDefault(string pathOrUrl);
+}
+
+public interface ISystemControl
+{
+    int? GetVolume();
+    bool SetVolume(int percent);
+    bool? GetMuted();
+    bool SetMuted(bool muted);
+    bool MediaKey(string action); // play_pause | next | previous | stop
+}
+
+public sealed record UiElementInfo(int Id, string Name, string ControlType, string AutomationId, ScreenRect Bounds, bool IsEnabled, bool CanInvoke, string? Value, int Depth);
+
+public interface IUiAutomation
+{
+    /// <summary>Snapshot the accessibility tree of a window (bounded depth/count). Ids are valid until the next snapshot.</summary>
+    IReadOnlyList<UiElementInfo> Inspect(long windowHandle, int maxDepth, int maxElements);
+    /// <summary>Invoke (or click) an element from the last snapshot.</summary>
+    (bool ok, string message) Invoke(int elementId);
+    (bool ok, string message) SetValue(int elementId, string value);
+}
+
+public interface ISecretStore
+{
+    string? Get(string name);
+    void Set(string name, string? value);
+}
+
+public interface IClipboard
+{
+    string? GetText();
+    void SetText(string text);
+}
+
+/// <summary>Raised when real (non-injected) user input is observed; used to yield desktop control.</summary>
+public interface IUserActivityMonitor
+{
+    event Action? UserInput;
+    DateTimeOffset LastUserInput { get; }
+}
+
+public sealed record AudioDevice(string Id, string Name, bool IsDefault);
+
+public interface IAudioInput : IDisposable
+{
+    IReadOnlyList<AudioDevice> Devices();
+    /// <summary>16 kHz mono 16-bit PCM frames (~20-40 ms each).</summary>
+    event Action<byte[]>? Frame;
+    event Action<string>? DeviceLost;
+    bool IsRunning { get; }
+    void Start(string? deviceId);
+    void Stop();
+}
+
+public interface IAudioOutput : IDisposable
+{
+    IReadOnlyList<AudioDevice> Devices();
+    void Start(string? deviceId);
+    /// <summary>Queue 24 kHz mono 16-bit PCM for playback.</summary>
+    void Enqueue(byte[] pcm24k);
+    /// <summary>Drop everything queued (barge-in).</summary>
+    void Clear();
+    bool IsPlaying { get; }
+    TimeSpan Buffered { get; }
+    /// <summary>RMS level (0..1) of audio currently being played; used by the echo gate.</summary>
+    float CurrentLevel { get; }
+    event Action? PlaybackStarted;
+    event Action? PlaybackDrained;
+    void Stop();
+}
+
+public interface IWakeWordDetector : IDisposable
+{
+    event Action<double>? WakeWordDetected; // confidence
+    bool IsAvailable { get; }
+    string? UnavailableReason { get; }
+    double Sensitivity { get; set; }
+    void Start();
+    void Stop();
+    /// <summary>Feed 16 kHz mono PCM16 audio (the detector runs fully locally).</summary>
+    void Feed(byte[] pcm16k);
+}
+
+/// <summary>Null implementations so the core can run headless (tests, Linux tooling).</summary>
+public static class NullPlatform
+{
+    public sealed class NullSecretStore : ISecretStore
+    {
+        private readonly Dictionary<string, string?> _d = new();
+        public string? Get(string name) => _d.GetValueOrDefault(name);
+        public void Set(string name, string? value) => _d[name] = value;
+    }
+}

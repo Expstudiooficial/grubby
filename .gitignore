@@ -1,0 +1,15 @@
+bin/
+obj/
+out/
+artifacts/
+publish/
+*.user
+*.suo
+.vs/
+.vscode/
+TestResults/
+*.log
+# never commit keys
+*.key
+.env
+secrets.json
