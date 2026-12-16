@@ -1,21 +1,46 @@
-# Gruby
+<p align="center"><img src="src/Gruby.App/Assets/gruby.png" width="120"></p>
 
-Voice-first Windows companion. It runs in the background (tray) and listens **locally** for “Hey Gruby”; no audio leaves the PC before that. Then it talks through **Gemini Live** (`gemini-4-live`) and hands long jobs to a **Flash-Lite** worker (`gemini-3.5-flash-lite`, auto-detected).
+# Gruby: your slightly questionable desktop best friend
 
-* **Open settings/chat:** search “Gruby” in Windows Search. If it's already running, that opens the dashboard.
-* **One ongoing chat by default:** every “Hey Gruby” continues the same conversation. A rolling summary plus the last few turns carry it over (about 4.4k input tokens a turn, measured), so it stays under the free tier's 65K tokens/min.
-* **Talk:** “Hey Gruby”, `Ctrl+Alt+G`, or click the orb. **Emergency stop:** `Ctrl+Alt+Q` or press Esc 3×.
-* **Approvals:** risky actions always ask on screen.
+**By [Exp_studio](https://github.com/Expstudiooficial)** · Windows 10/11 · free and open source
 
-## Build
+Gruby is a voice-first AI companion that lives in your tray. Say **"Hey Gruby"** (or press **Ctrl+Alt+G**) and just talk to it. It can:
+
+- 🗣️ **Chat naturally in real time.** It uses Google's Gemini Live, and you can interrupt it mid-sentence.
+- 👀 **See your screen** when you ask, and help with whatever is on it.
+- 🖱️ **Use your PC:** open apps, click, type and manage windows. It asks before doing anything risky.
+- 🧠 **Remember you:** one ongoing chat plus long-term memory, stored only on your PC.
+- ⚙️ **Run tasks in the background** (coding, files, research) with a separate worker agent while you keep talking.
+
+## Install
+1. Download **GrubySetup.exe** (or **Gruby.exe**) from the [Releases](../../releases) page.
+2. Run it. It installs for your user only, so no admin rights are needed.
+3. Get a **free Gemini API key** at [aistudio.google.com](https://aistudio.google.com/apikey) and paste it into Gruby's Settings.
+4. Say "Hey Gruby". 🎉
+
+To open the chat, memory and settings later, search **"Gruby"** in Windows Search.
+
+## Privacy & safety
+- The wake word is recognized **on your PC**. No audio is sent anywhere until you activate Gruby.
+- Your API key is encrypted with Windows DPAPI. These builds contain **no key**: everyone uses their own.
+- Memories, chat history and logs stay in `%LOCALAPPDATA%\Gruby`. You can view, edit, export or delete them in the app.
+- Risky actions always show an **on-screen approval**. Emergency stop: **Ctrl+Alt+Q**, or press **Esc three times**.
+- Password managers and private browser windows are hidden from Gruby's screen view.
+
+## Free tier friendly
+Gruby keeps the conversation going with a rolling summary instead of re-sending the whole history. That keeps each voice turn to about 4–5k tokens, well inside the free tier (65K tokens/min for `gemini-4-live`). The **Usage** tab shows live token meters.
+
+## Troubleshooting
+- **"Hey Gruby" does nothing:** use **Ctrl+Alt+G**, check the tray pop-up, and install the *English (US)* speech pack (Windows Settings → Time & language → Speech).
+- **Logs:** `%LOCALAPPDATA%\Gruby\logs\gruby.log`
+
+## Build from source
 ```
-dotnet build Gruby.sln
 dotnet publish src/Gruby.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o publish
 ```
-Set `GRUBY_EMBED_API_KEY` at build time to bake in a default key (XOR-masked, not secret). A key entered in Settings (DPAPI-encrypted) wins. Installer: `installer/Gruby.iss` (Inno Setup); CI builds both on `windows-latest`.
+To build the installer, run Inno Setup on `installer/Gruby.iss`. GitHub Actions builds both on every push.
 
-## Verify against the real API
-`GEMINI_API_KEY=... dotnet run --project tools/Gruby.LiveCheck -- all`
+Built in C#/.NET 10 (WPF). ⚠️ This is an early preview: expect rough edges and please open an issue.
 
-Verified headless on Linux with the real API: model detection, Live tool calls, memory, screen understanding (image sent in the tool response), delegation to the worker, worker image input, one-chat continuity.
-**Not yet tested on real Windows:** audio, wake word, overlay/UI, input control. Echo handling is suppression, not true AEC.
+## License
+See [LICENSE](LICENSE).

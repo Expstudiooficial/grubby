@@ -13,8 +13,6 @@ jobs:
       - name: Build
         run: dotnet build Gruby.sln -c Release
       - name: Publish single-file exe
-        env:
-          GRUBY_EMBED_API_KEY: ${{ secrets.GEMINI_API_KEY }}   # optional; never committed
         run: dotnet publish src/Gruby.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
       - name: Build installer
         run: |
