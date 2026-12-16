@@ -72,7 +72,9 @@ public sealed class GrubySettings
     public double ScreenVideoIntervalSeconds { get; set; } = 2.0;
     /// <summary>Let Gruby chime in on his own (a quip, a tip, a roast) when things go quiet.</summary>
     public bool ProactiveComments { get; set; } = true;
-    public int ProactiveIntervalSeconds { get; set; } = 45;
+    public int ProactiveIntervalSeconds { get; set; } = 30;
+    /// <summary>When chiming in, Gruby may also do small, safe, easily undone things nobody asked for (and says what he did).</summary>
+    public bool ProactiveActions { get; set; } = true;
     public bool AnnounceTaskCompletion { get; set; } = true;
 
     // --- Chat continuity & token economy -----------------------------------------------------------
@@ -146,6 +148,11 @@ public sealed class GrubySettings
             // The old default (0.7) woke Gruby on ordinary speech. Move users who never changed it to the new default.
             if (Math.Abs(WakeWordSensitivity - 0.7) < 0.001) WakeWordSensitivity = 0.5;
             SchemaVersion = 3;
+        }
+        if (SchemaVersion < 4)
+        {
+            if (ProactiveIntervalSeconds == 45) ProactiveIntervalSeconds = 30; // old default → chattier new default
+            SchemaVersion = 4;
         }
         HumorIntensity = Math.Clamp(HumorIntensity, 0, 10);
         WakeWordSensitivity = Math.Clamp(WakeWordSensitivity, 0, 1);

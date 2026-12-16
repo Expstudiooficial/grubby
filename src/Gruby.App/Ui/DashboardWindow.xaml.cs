@@ -444,6 +444,7 @@ public partial class DashboardWindow : Window
         Check(p, "Save tokens: only send audio while I'm actually talking", e.SaveTokensWhenSilent, v => e.SaveTokensWhenSilent = v);
         Check(p, "Let Gruby chime in on his own (quips, tips, roasts) when it's quiet", e.ProactiveComments, v => e.ProactiveComments = v);
         Number(p, "…at most once every (s)", e.ProactiveIntervalSeconds, v => e.ProactiveIntervalSeconds = v);
+        Check(p, "…and let him do small helpful things on his own (dismiss popups, skip ads…; never anything risky)", e.ProactiveActions, v => e.ProactiveActions = v);
         Check(p, "Speak up when a background task finishes", e.AnnounceTaskCompletion, v => e.AnnounceTaskCompletion = v);
         Check(p, "Keep a running summary of the chat (one small Flash-Lite call per conversation)", e.SummarizeSessions, v => e.SummarizeSessions = v);
 

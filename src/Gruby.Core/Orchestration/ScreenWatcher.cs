@@ -32,8 +32,17 @@ public sealed class ScreenWatcher : IDisposable
 
     public const string AmbientNudge =
         "[ambient — not from the user: nobody has spoken for a bit. The latest screen frame is in your video feed. " +
-        "If there's something genuinely funny, helpful or roast-worthy about what they're doing, say ONE short line, " +
-        "in the user's language. Otherwise say nothing at all — produce no audio and don't mention this note.]";
+        "This is your moment to be a buddy, not a butler: say ONE short line in the user's language: a roast, a joke, a tip, a question " +
+        "about what they're doing, or an offer (\"want me to…?\"). Lean towards speaking. Stay silent only if you'd just repeat yourself " +
+        "or they're clearly focused (a call, a game in a tense moment, typing fast). Don't mention this note.]";
+
+    public const string AmbientActNudge =
+        " [You may also DO one small thing nobody asked for if it's clearly helpful, safe and easy to undo, e.g. dismiss a cookie/popup " +
+        "banner, skip an ad, scroll to what they're obviously looking for, open something they'll need next. Say what you did in one line. " +
+        "Never anything high-impact (deleting, sending, buying, installing, closing their work), never fight their mouse, never repeat it.]";
+
+    /// <summary>On an unchanged screen, still check in now and then (every this many intervals).</summary>
+    public const int StillScreenEvery = 3;
 
     public ScreenWatcher(GrubyBrain brain, DesktopContext desktop, Func<GrubySettings> settings)
     {
@@ -76,7 +85,8 @@ public sealed class ScreenWatcher : IDisposable
         bool changedSinceSent = _lastSentThumb is null || _lastSentThumb.Length != thumb.Length || FrameDiff.Changed(_lastSentThumb, thumb);
         bool changedSinceNudge = _lastNudgeThumb is null || _lastNudgeThumb.Length != thumb.Length || FrameDiff.Changed(_lastNudgeThumb, thumb);
 
-        if (wantNudge && !changedSinceNudge) { _lastNudge = now; wantNudge = false; } // same screen as last nudge: don't nag
+        // Same screen as last nudge: don't nag every time, but do check in now and then (bored buddies talk).
+        if (wantNudge && !changedSinceNudge && now - _lastNudge < TimeSpan.FromSeconds(s.ProactiveIntervalSeconds * StillScreenEvery)) wantNudge = false;
         if ((wantVideo && changedSinceSent) || (wantNudge && changedSinceSent))
         {
             var img = _desktop.Screen.Capture(target, 0, null, Math.Min(s.ScreenshotMaxWidth, 1024), Math.Min(s.JpegQuality, 70), _desktop.Redactions());
@@ -94,7 +104,8 @@ public sealed class ScreenWatcher : IDisposable
         {
             _lastNudge = now;
             _lastNudgeThumb = thumb;
-            if (_brain.SendAmbientAsync(AmbientNudge).GetAwaiter().GetResult())
+            var nudge = AmbientNudge + (s.ProactiveActions && s.AllowDesktopControl ? AmbientActNudge : "");
+            if (_brain.SendAmbientAsync(nudge).GetAwaiter().GetResult())
                 Log.Info("screenwatch", "Ambient nudge sent");
         }
     }
