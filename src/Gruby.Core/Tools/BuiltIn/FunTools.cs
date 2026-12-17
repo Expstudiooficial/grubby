@@ -81,7 +81,18 @@ public static class FunTools
             _p.MuteGruby?.Invoke(true);
             using (_p.TapGrubyVoice!(OnAudio))
             using (_p.TapTurnDone?.Invoke(() => { if (_take.Count > 0) _turnDone = true; }))
+            {
                 await WaitForTurnAsync(() => { lock (_take) return _take.Count; }, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                bool empty; lock (_take) empty = _take.Count == 0;
+                if (empty && _p.TellGruby is not null && _p.ConversationActive())
+                {
+                    // he answered with text or not at all: ask once more before falling back to the Windows voice
+                    _turnDone = false;
+                    _p.TellGruby("[GRUBY SYSTEM EVENT] The song recorder got nothing. Read ONLY the lyrics out loud now (it's recorded quietly), " +
+                                 "with a one-second pause after each line, nothing before or after:\n" + _lyrics);
+                    await WaitForTurnAsync(() => { lock (_take) return _take.Count; }, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                }
+            }
             _p.MuteGruby?.Invoke(false);
 
             // 2) make the song (silently)
@@ -89,6 +100,7 @@ public static class FunTools
             var lines = SongMaker.SplitLines(_lyrics).Select(l => (IReadOnlyList<string>)SongMaker.Words(l)).ToList();
             var cut = VoiceTake.Split(take, lines);
             var fallback = _p.Voice;
+            if (cut.Count == 0) _p.Notify?.Invoke("Couldn't record Gruby's voice for the song, so the Windows voice sings it this time.");
             var song = SongMaker.Make(_lyrics, _style, _bpm, seed: Environment.TickCount,
                 voice: line => cut.TryGetValue(line, out var v) ? v : fallback?.RenderLine(line));
             string name = Path.GetFileName(_file);
@@ -216,7 +228,7 @@ public static class FunTools
                 .Str("style", "Music style.", enumValues: styleNames)
                 .Int("bpm", "Tempo (optional).", min: 50, max: 180)
                 .Str("title", "Song title (for the file name).")
-                .Str("voice", "gruby (your own voice, default) | robot (autotuned robot singer)", enumValues: new[] { "gruby", "robot" }).Build(),
+                .Str("voice", "Leave this out (your own voice). robot ONLY if the user explicitly asks for a robot voice.", enumValues: new[] { "gruby", "robot" }).Build(),
             Audience = ToolAudience.Live,
             BaseRisk = RiskLevel.Safe,
             Timeout = TimeSpan.FromSeconds(90),

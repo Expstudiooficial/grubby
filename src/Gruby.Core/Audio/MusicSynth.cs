@@ -907,42 +907,39 @@ public static class SongMaker
             }
         }
 
-        // ---- vocals (autotuned Windows voice, or "ooh"), with doubling and their own reverb
+        // ---- vocals: the voice's own lines sung onto the melody (in the singer's range), or "ooh" with no voice
         var vox = new float[len0];
         if (vocals && melody.Count > 0)
         {
-            int center = Degree(keyRoot, 4);
-            var li = 0;
+            var spoken = new List<(List<string> words, int first, int count, VoiceLine? v, int[]? track)>();
+            int li = 0;
             foreach (var line in lines)
             {
                 var words = Words(line);
                 if (words.Count == 0) continue;
                 var (first, count) = lineWords[li++];
-                VoiceLine? spoken = voice is null ? null : SafeVoice(voice, string.Join(" ", words));
-                bool aligned = spoken is not null && spoken.Words.Count == count;
-                for (int k = 0; k < count; k++)
-                {
-                    var n = melody[first + k];
-                    double secs = n.Beats * spb * 0.96;
-                    float[] sung;
-                    if (aligned)
-                    {
-                        var (_, st, en) = spoken!.Words[k];
-                        var seg = Synth.TrimSilence(spoken.Samples[Math.Max(0, st)..Math.Min(spoken.Samples.Length, Math.Max(st + 1, en))]);
-                        double target = Synth.Hz(n.Midi), prev = k > 0 ? Synth.Hz(melody[first + k - 1].Midi) : target;
-                        sung = AudioFx.Psola(seg, t =>
-                        {
-                            double glide = t < 0.06 ? prev + (target - prev) * (t / 0.06) : target;       // slide into the note
-                            double vib = t > 0.25 ? Math.Pow(2, 0.3 / 12 * Math.Sin(2 * Math.PI * 5.3 * t)) : 1; // vibrato on long notes
-                            return glide * vib;
-                        }, (int)(secs * Synth.Rate));
-                        Synth.FadeEdges(sung, 0.006, 0.04);
-                    }
-                    else sung = Synth.Ooh(Synth.Hz(n.Midi), secs);
-                    Synth.Mix(vox, At(n.StartBeat), sung, aligned ? 1.0 : 0.5);
-                }
+                var v = voice is null ? null : SafeVoice(voice, string.Join(" ", words));
+                spoken.Add((words, first, count, v, v is null || v.Samples.Length < 800 ? null : Singer.TrackPitch(v.Samples)));
             }
-            new Biquad[] { Biquad.HighPass(140), Biquad.Peak(3000, 3, 0.9) }.ToList().ForEach(f => f.RunInPlace(vox));
+            int shift = Singer.OctaveShift(Singer.MedianHz(spoken.Where(x => x.track is not null).Select(x => x.track!)), melody.Select(m => m.Midi));
+            foreach (var (words, first, count, v, track) in spoken)
+            {
+                double lineStart = melody[first].StartBeat;
+                if (v is not null && track is not null && v.Words.Count > 0)
+                {
+                    var notes = Enumerable.Range(first, count).Select(i => melody[i])
+                        .Select(m => new Singer.Note((m.StartBeat - lineStart) * spb, m.Beats * spb, Singer.MidiHz(m.Midi + shift))).ToList();
+                    var sung = Singer.SingLine(v, notes, track);
+                    Synth.Mix(vox, At(lineStart), sung, 1.0);
+                }
+                else
+                    for (int k = 0; k < count; k++)
+                    {
+                        var m = melody[first + k];
+                        Synth.Mix(vox, At(m.StartBeat), Synth.Ooh(Synth.Hz(m.Midi), m.Beats * spb * 0.96), 0.5);
+                    }
+            }
+            new Biquad[] { Biquad.HighPass(85), Biquad.Peak(250, -2, 1), Biquad.Peak(3200, 2.5, 0.9) }.ToList().ForEach(f => f.RunInPlace(vox));
         }
 
         // ---- mix: EQ, reverb sends, master
@@ -957,9 +954,8 @@ public static class SongMaker
         Synth.Mix(send, 0, drums, 0.12);
         if (vocals && melody.Count > 0)
         {
-            Synth.Mix(mix, 0, vox, 1.25);
-            Synth.Mix(mix, (int)(0.018 * Synth.Rate), vox, 0.35); // doubling
-            Synth.Mix(send, 0, vox, 0.5);
+            Synth.Mix(mix, 0, vox, 1.3);
+            Synth.Mix(send, 0, vox, 0.35); // a little room, no doubling (it made the voice sound phasey and robotic)
         }
         Synth.Mix(mix, 0, AudioFx.Reverb(send, style.Name is "sad" or "lullaby" or "chill" ? 0.9 : 0.75), style.Name is "rock" or "hype" ? 0.28 : 0.4);
         AudioFx.Master(mix);

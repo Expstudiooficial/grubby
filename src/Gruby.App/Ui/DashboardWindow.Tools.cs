@@ -76,7 +76,7 @@ public partial class DashboardWindow
         var p = ToolCard("🎤 Make a song",
             "Write lyrics (one line per line) and pick a style. “Gruby sings it”: he records the lyrics quietly in his own voice, the song is " +
             "made in the background (you hear nothing meanwhile), then he introduces it and it plays. Saved to Music\\Gruby Songs. " +
-            "“Robot singer” uses the Windows voice instead.");
+            "“Offline voice” uses the Windows voice instead (works without a connection, but it's a robot).");
         var lyrics = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 96, MaxHeight = 220,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Text = "Coffee in the morning, sunlight on my face\nGruby on the desktop, helping me keep pace\nClicking all the buttons, singing all day long\nEvery little moment deserves a little song" };
@@ -92,7 +92,7 @@ public partial class DashboardWindow
             await _host.Brain.SendTextAsync($"Sing this as a {style.SelectedItem} song with the sing tool (voice gruby), then perform it:\n{text}");
             SetToolsStatus("Gruby is recording it and making the song. It plays in a few seconds 🎶");
         }, "AccentButton");
-        Btn(row, "🤖 Robot singer", () => RunTool("sing", new JsonObject
+        Btn(row, "🤖 Offline voice", () => RunTool("sing", new JsonObject
         {
             ["lyrics"] = lyrics.Text.Trim(), ["style"] = style.SelectedItem as string ?? "pop", ["voice"] = "robot",
         }, "Making the song… (a few seconds)"));
@@ -104,7 +104,7 @@ public partial class DashboardWindow
             Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
             return Task.CompletedTask;
         }, "GhostButton");
-        var singer = new ComboBox { ItemsSource = new[] { "gruby", "robot" }, SelectedItem = _host.Settings.Current.SingVoice, Width = 150, HorizontalAlignment = HorizontalAlignment.Left };
+        var singer = new ComboBox { ItemsSource = new[] { "gruby", "robot" }, SelectedItem = _host.Settings.Current.SingVoice, ToolTip = "gruby = his real Gemini voice; robot = offline Windows voice", Width = 150, HorizontalAlignment = HorizontalAlignment.Left };
         singer.SelectionChanged += (_, _) =>
         {
             if (singer.SelectedItem is not string v) return;

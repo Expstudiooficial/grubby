@@ -21,7 +21,8 @@ public sealed class SapiVoiceRenderer : IVoiceRenderer, IDisposable
         {
             try
             {
-                _synth ??= new SpeechSynthesizer { Rate = 0 };
+                _synth ??= new SpeechSynthesizer();
+                _synth.Rate = -2; // a bit slower: longer vowels to sing on, less stretching
                 using var ms = new MemoryStream();
                 var starts = new List<(string word, TimeSpan at)>();
                 void OnProgress(object? s, SpeakProgressEventArgs e) => starts.Add((e.Text, e.AudioPosition));
@@ -58,7 +59,8 @@ public sealed class SapiVoiceRenderer : IVoiceRenderer, IDisposable
         {
             try
             {
-                var synth = _synth ??= new SpeechSynthesizer { Rate = 0 };
+                var synth = _synth ??= new SpeechSynthesizer();
+                synth.Rate = 0;
                 using var ms = new MemoryStream();
                 synth.SetOutputToAudioStream(ms, new SpeechAudioFormatInfo(24000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
                 synth.Speak(text);

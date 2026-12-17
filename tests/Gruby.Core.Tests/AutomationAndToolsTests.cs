@@ -1114,3 +1114,32 @@ public class SingFromGrubyVoiceTests
 
     private sealed class Unsub(Action a) : IDisposable { public void Dispose() => a(); }
 }
+
+public class SingerTests
+{
+    [Fact]
+    public void A_spoken_line_is_sung_on_the_notes_and_lengths()
+    {
+        // "speech": two voiced words at ~120 Hz with a short gap
+        var w1 = Gruby.Core.Audio.Synth.Ooh(120, 0.3); var w2 = Gruby.Core.Audio.Synth.Ooh(125, 0.35);
+        var x = w1.Concat(new float[2400]).Concat(w2).ToArray();
+        var v = new Gruby.Core.Audio.VoiceLine(x, new List<(string, int, int)> { ("hel", 0, w1.Length + 1200), ("lo", w1.Length + 1200, x.Length) });
+        var notes = new List<Gruby.Core.Audio.Singer.Note> { new(0, 0.6, 147), new(0.6, 0.9, 196) };
+        var sung = Gruby.Core.Audio.Singer.SingLine(v, notes);
+        Assert.InRange(sung.Length / 24000.0, 1.2, 1.6);                      // held to the notes' length, not the speech length
+        int p1 = Gruby.Core.Audio.AudioFx.DetectPeriod(sung, (int)(0.2 * 24000));
+        int p2 = Gruby.Core.Audio.AudioFx.DetectPeriod(sung, (int)(0.85 * 24000));
+        Assert.InRange(24000.0 / p1, 147 * 0.95, 147 * 1.05);
+        Assert.InRange(24000.0 / p2, 196 * 0.94, 196 * 1.06);
+    }
+
+    [Fact]
+    public void The_melody_moves_into_the_singers_own_range()
+    {
+        // a low voice (120 Hz ~ B2) and a melody around C5: drop it so it sits a little above the voice, not an octave+ above
+        int shift = Gruby.Core.Audio.Singer.OctaveShift(120, new[] { 72, 74, 76, 71 });
+        double sungMedian = 73.5 + shift, voiceMidi = 69 + 12 * Math.Log2(120 / 440.0);
+        Assert.InRange(sungMedian - voiceMidi, -2, 10);
+        Assert.Equal(0, Gruby.Core.Audio.Singer.OctaveShift(0, new[] { 60 }));
+    }
+}
