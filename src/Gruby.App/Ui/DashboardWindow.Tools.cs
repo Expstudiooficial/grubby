@@ -74,8 +74,9 @@ public partial class DashboardWindow
 
         // ---------------------------------------------------------------- songs
         var p = ToolCard("🎤 Make a song",
-            "Write lyrics (one line per line) and pick a style. “Gruby sings it” makes him perform it live with his own voice over the beat " +
-            "(needs a conversation; the mix is saved to Music\\Gruby Songs). “Robot singer” makes an autotuned version right here.");
+            "Write lyrics (one line per line) and pick a style. “Gruby sings it”: he records the lyrics quietly in his own voice, the song is " +
+            "made in the background (you hear nothing meanwhile), then he introduces it and it plays. Saved to Music\\Gruby Songs. " +
+            "“Robot singer” uses the Windows voice instead.");
         var lyrics = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 96, MaxHeight = 220,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Text = "Coffee in the morning, sunlight on my face\nGruby on the desktop, helping me keep pace\nClicking all the buttons, singing all day long\nEvery little moment deserves a little song" };
@@ -89,7 +90,7 @@ public partial class DashboardWindow
             if (text.Length == 0) { SetToolsStatus("Write some lyrics first."); return; }
             if (!_host.Brain.IsActive) await _host.Brain.ActivateAsync("dashboard");
             await _host.Brain.SendTextAsync($"Sing this as a {style.SelectedItem} song with the sing tool (voice gruby), then perform it:\n{text}");
-            SetToolsStatus("Asked Gruby to sing it. Listen! 🎶");
+            SetToolsStatus("Gruby is recording it and making the song. It plays in a few seconds 🎶");
         }, "AccentButton");
         Btn(row, "🤖 Robot singer", () => RunTool("sing", new JsonObject
         {

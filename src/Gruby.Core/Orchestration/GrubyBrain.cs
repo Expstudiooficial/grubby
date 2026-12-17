@@ -290,9 +290,13 @@ public sealed class GrubyBrain : IAsyncDisposable
     /// <summary>Gruby's voice audio as it arrives (24 kHz PCM16), e.g. to record him singing.</summary>
     public event Action<byte[]>? ModelAudio;
 
+    /// <summary>While true, Gruby's voice is not played (it still goes to <see cref="ModelAudio"/>): used to record his singing quietly.</summary>
+    public bool MuteVoice { get; set; }
+
     private async Task DeactivateCoreAsync(string reason, bool summarize)
     {
         Missions.End("the conversation ended");
+        MuteVoice = false;
         if (!_active && _session?.IsConnected != true) { SetState(BrainState.Dormant); return; }
         Log.Info("brain", "Deactivating: " + reason);
         _active = false;
@@ -635,7 +639,7 @@ public sealed class GrubyBrain : IAsyncDisposable
                     _awaitingResponse = false;
                     Metrics.Complete("speech_end", "first_audio_after_user_turn_ms");
                 }
-                _speaker?.Enqueue(a.Pcm);
+                if (!MuteVoice) _speaker?.Enqueue(a.Pcm); // muted while he records his singing for a song: only the recorder hears it
                 ModelAudio?.Invoke(a.Pcm);
                 _lastActivity = DateTimeOffset.Now;
                 if (State != BrainState.Speaking) SetState(BrainState.Speaking);
@@ -996,7 +1000,7 @@ public static class ActionNudge
 {
     private static readonly System.Text.RegularExpressions.Regex Command = new(
         @"\b(click|press|tap|open|launch|start|play|pause|resume|skip|type|write|search|scroll|close|go to|select|drag|move|turn (on|off)|mute|unmute|" +
-        @"put on|switch to|minimi[sz]e|maximi[sz]e|download|install|send|fill|log ?in|sign ?in|navigate)\b",
+        @"put on|switch to|minimi[sz]e|maximi[sz]e|download|install|send|fill|log ?in|sign ?in|navigate|sing|make (me )?a song|rap)\b",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
     private static readonly System.Text.RegularExpressions.Regex Question = new(
         @"^\s*(how|why|what|when|who|which|do you|did you|have you|is it|are you|should i|can i)\b",

@@ -1012,3 +1012,105 @@ public class AimAndActTests
     public void Talk_without_doing_is_caught(string user, string reply, int calls, bool nudge) =>
         Assert.Equal(nudge, Gruby.Core.Orchestration.ActionNudge.ShouldNudge(user, reply, calls));
 }
+
+public class SingFromGrubyVoiceTests
+{
+    // A fake "read-through": each word is a voiced blob at speech pitch, short dips between words, a second between lines.
+    private static (float[] take, List<List<(int s, int e)>> truth) FakeTake(List<List<string>> lines)
+    {
+        var o = new List<float>();
+        var truth = new List<List<(int, int)>>();
+        var rnd = new Random(3);
+        o.AddRange(new float[Gruby.Core.Audio.Synth.Rate / 2]);
+        foreach (var line in lines)
+        {
+            var spans = new List<(int, int)>();
+            foreach (var w in line)
+            {
+                int start = o.Count;
+                double secs = 0.12 + 0.05 * w.Length;
+                var blob = Gruby.Core.Audio.Synth.Ooh(110 + rnd.Next(40), secs);
+                Gruby.Core.Audio.Synth.FadeEdges(blob, 0.02, 0.03);
+                o.AddRange(blob.Select(x => x * 0.5f));
+                spans.Add((start, o.Count));
+                o.AddRange(Enumerable.Range(0, Gruby.Core.Audio.Synth.Rate * 6 / 100).Select(_ => (float)(rnd.NextDouble() - 0.5) * 0.002f));
+            }
+            truth.Add(spans);
+            o.AddRange(new float[Gruby.Core.Audio.Synth.Rate]);
+        }
+        return (o.ToArray(), truth);
+    }
+
+    [Fact]
+    public void A_read_through_is_cut_into_lines_and_words()
+    {
+        var lyrics = "Coffee in the morning sun\nGruby helps me get it done\nClicking buttons all day long";
+        var lines = Gruby.Core.Audio.SongMaker.SplitLines(lyrics).Select(Gruby.Core.Audio.SongMaker.Words).ToList();
+        var (take, truth) = FakeTake(lines);
+        var cut = Gruby.Core.Audio.VoiceTake.Split(take, lines.Select(l => (IReadOnlyList<string>)l).ToList());
+        Assert.Equal(3, cut.Count);
+        for (int li = 0; li < lines.Count; li++)
+        {
+            var v = cut[string.Join(" ", lines[li])];
+            Assert.Equal(lines[li].Count, v.Words.Count);
+            int lineStart = truth[li][0].s;
+            // the line starts near the real start, and every word boundary lands within ~70 ms of the truth
+            for (int k = 1; k < lines[li].Count; k++)
+            {
+                int slack = (int)(0.07 * 24000), got = v.Words[k].Start;
+                Assert.InRange(got, truth[li][k - 1].e - lineStart - slack, truth[li][k].s - lineStart + slack);
+            }
+        }
+    }
+
+    private sealed class FakePlayer : Gruby.Core.Platform.ISoundPlayer
+    {
+        public int Plays; public bool LastGate;
+        public void Play(byte[] pcm, bool loop, bool gateMic = false) { Plays++; LastGate = gateMic; }
+        public void Stop() { }
+        public bool IsPlaying => false;
+    }
+
+    [Fact]
+    public async Task Gruby_records_quietly_then_introduces_the_song_and_it_plays()
+    {
+        Action<byte[]>? voice = null; Action? turnDone = null;
+        var mutes = new List<bool>(); var told = new List<string>();
+        var player = new FakePlayer();
+        var dir = Path.Combine(Path.GetTempPath(), "gruby-sing-" + Guid.NewGuid().ToString("N"));
+        var deps = new Gruby.Core.Tools.BuiltIn.FunTools.Deps
+        {
+            Player = player, Settings = () => new Gruby.Core.Config.GrubySettings(), ConversationActive = () => true, SongsFolder = () => dir,
+            TapGrubyVoice = h => { voice += h; return new Unsub(() => voice -= h); },
+            TapTurnDone = h => { turnDone += h; return new Unsub(() => turnDone -= h); },
+            MuteGruby = m => { lock (mutes) mutes.Add(m); },
+            TellGruby = e => { lock (told) told.Add(e); _ = Task.Run(async () => { await Task.Delay(200); voice?.Invoke(new byte[4800]); await Task.Delay(100); turnDone?.Invoke(); }); },
+        };
+        var sing = Gruby.Core.Tools.BuiltIn.FunTools.Create(deps).First(t => t.Name == "sing");
+        var r = await sing.Handler(new JsonObject { ["lyrics"] = "Coffee in the morning sun\nGruby helps me get it done", ["style"] = "pop" },
+            new Gruby.Core.Tools.ToolContext
+            {
+                Caller = Gruby.Core.Tools.ToolCaller.Live, CancellationToken = CancellationToken.None,
+                Permissions = new Gruby.Core.Security.PermissionEngine(() => new Gruby.Core.Config.GrubySettings(), new Gruby.Core.Security.DenyAllConfirmationBroker()),
+            });
+        Assert.True(r.Ok, r.Error);
+        Assert.Contains("Read the lyrics", r.Data!["now"]!.ToString());
+        await Task.Delay(300);
+        Assert.Equal(new[] { true }, mutes);                         // muted while he reads
+        var lines = Gruby.Core.Audio.SongMaker.SplitLines("Coffee in the morning sun\nGruby helps me get it done").Select(Gruby.Core.Audio.SongMaker.Words).ToList();
+        var (take, _) = FakeTake(lines);
+        var pcm = Gruby.Core.Audio.Synth.ToPcm16(take, 0.9);
+        for (int i = 0; i < pcm.Length; i += 9600) voice!(pcm[i..Math.Min(pcm.Length, i + 9600)]);
+        turnDone!();
+        for (int i = 0; i < 150 && player.Plays == 0; i++) await Task.Delay(100);
+        Assert.Equal(1, player.Plays);
+        Assert.True(player.LastGate);
+        Assert.False(mutes[^1]);                                     // unmuted again
+        Assert.Single(told);
+        Assert.Contains("song is ready", told[0]);
+        Assert.Single(Directory.GetFiles(dir, "*.wav"));
+        Directory.Delete(dir, true);
+    }
+
+    private sealed class Unsub(Action a) : IDisposable { public void Dispose() => a(); }
+}

@@ -24,6 +24,97 @@ public static class FunTools
         /// <summary>Listen to Gruby's voice while he sings (dispose to stop): his performance goes into the saved song.</summary>
         public Func<Action<byte[]>, IDisposable>? TapGrubyVoice { get; init; }
         public Action<string>? Notify { get; init; }
+        /// <summary>Called when Gruby finishes a turn (dispose to stop).</summary>
+        public Func<Action, IDisposable>? TapTurnDone { get; init; }
+        /// <summary>Mute/unmute Gruby's voice on the speaker (he keeps talking to the recorder).</summary>
+        public Action<bool>? MuteGruby { get; init; }
+        /// <summary>Hand Gruby a system event in the running conversation.</summary>
+        public Action<string>? TellGruby { get; init; }
+    }
+
+    /// <summary>
+    /// One song made from Gruby's own voice: record his (muted) read-through, cut it into words, autotune it onto the melody
+    /// over the band, then let him introduce it and play it.
+    /// </summary>
+    internal sealed class SingJob
+    {
+        private static int _busy;
+        private readonly Deps _p;
+        private readonly string _lyrics, _file;
+        private readonly string? _style;
+        private readonly int? _bpm;
+        private readonly List<byte[]> _take = new();
+        private volatile bool _turnDone;
+        private DateTimeOffset _lastAudio = DateTimeOffset.MinValue;
+
+        public SingJob(Deps p, string lyrics, string? style, int? bpm, string file) { _p = p; _lyrics = lyrics; _style = style; _bpm = bpm; _file = file; }
+
+        public bool Start()
+        {
+            if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return false;
+            _ = Task.Run(async () =>
+            {
+                try { await RunAsync().ConfigureAwait(false); }
+                catch (Exception ex) { _p.Notify?.Invoke("Couldn't make the song: " + ex.Message); }
+                finally { _p.MuteGruby?.Invoke(false); Volatile.Write(ref _busy, 0); }
+            });
+            return true;
+        }
+
+        private void OnAudio(byte[] pcm) { lock (_take) _take.Add(pcm); _lastAudio = DateTimeOffset.Now; }
+
+        /// <summary>Wait until Gruby has spoken and finished his turn (or went quiet), up to the limits.</summary>
+        private async Task WaitForTurnAsync(Func<int> audioCount, TimeSpan firstAudio, TimeSpan max, TimeSpan quiet)
+        {
+            var t0 = DateTimeOffset.Now;
+            while (DateTimeOffset.Now - t0 < max)
+            {
+                await Task.Delay(100).ConfigureAwait(false);
+                if (audioCount() == 0) { if (DateTimeOffset.Now - t0 > firstAudio) return; continue; }
+                if (_turnDone || DateTimeOffset.Now - _lastAudio > quiet) return;
+            }
+        }
+
+        private async Task RunAsync()
+        {
+            // 1) record his read-through, muted
+            _p.MuteGruby?.Invoke(true);
+            using (_p.TapGrubyVoice!(OnAudio))
+            using (_p.TapTurnDone?.Invoke(() => { if (_take.Count > 0) _turnDone = true; }))
+                await WaitForTurnAsync(() => { lock (_take) return _take.Count; }, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            _p.MuteGruby?.Invoke(false);
+
+            // 2) make the song (silently)
+            float[] take; lock (_take) take = VoiceTake.FromPcm16(_take);
+            var lines = SongMaker.SplitLines(_lyrics).Select(l => (IReadOnlyList<string>)SongMaker.Words(l)).ToList();
+            var cut = VoiceTake.Split(take, lines);
+            var fallback = _p.Voice;
+            var song = SongMaker.Make(_lyrics, _style, _bpm, seed: Environment.TickCount,
+                voice: line => cut.TryGetValue(line, out var v) ? v : fallback?.RenderLine(line));
+            string name = Path.GetFileName(_file);
+            try { Synth.WriteWav(_file, Synth.ToPcm16(song.Samples, 0.9)); }
+            catch (IOException) { name = "(couldn't save it)"; }
+            catch (UnauthorizedAccessException) { name = "(couldn't save it)"; }
+
+            // 3) he introduces it, then it plays
+            if (_p.ConversationActive() && _p.TellGruby is not null)
+            {
+                _turnDone = false;
+                int before; lock (_take) before = _take.Count;
+                using (_p.TapGrubyVoice!(OnAudio))
+                using (_p.TapTurnDone?.Invoke(() => _turnDone = true))
+                {
+                    _p.TellGruby("[GRUBY SYSTEM EVENT] Your song is ready" + (cut.Count > 0 ? ", sung with your voice" : "") +
+                                 $" ({Math.Round(song.Seconds)} s, saved as {name}). Say ONE short excited line to introduce it, like " +
+                                 "\"Here's your song!\", then stop talking: it starts playing right after you and you must not talk over it.");
+                    await WaitForTurnAsync(() => { lock (_take) return _take.Count - before; }, TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                }
+                for (int i = 0; i < 100 && _p.Speaker?.IsPlaying == true; i++) await Task.Delay(100).ConfigureAwait(false);
+                await Task.Delay(300).ConfigureAwait(false);
+            }
+            _p.Player!.Play(Synth.ToPcm16(song.Samples, 0.9 * Volume(_p)), loop: false, gateMic: true);
+            _p.Notify?.Invoke("🎵 Playing your song: " + name);
+        }
     }
 
     /// <summary>Places Gruby's streamed voice on the song's timeline, the way the speaker plays it (queued, back to back).</summary>
@@ -114,9 +205,10 @@ public static class FunTools
         {
             Name = "sing",
             Description =
-                "Sing a song over a real backing band (guitar/keys, bass, drums) made on this PC. By default YOU perform it with your own " +
-                "voice: the beat starts and you sing the lyrics right away, really singing (melody up and down, long vowels, on the beat). " +
-                "voice=robot makes an autotuned robot singer do it instead. The finished song is saved as a .wav in Music\\Gruby Songs. " +
+                "Make and play a song with a real backing band (guitar/keys, bass, drums), made on this PC. By default it's sung with " +
+                "YOUR voice: you read the lyrics once (recorded quietly, the user doesn't hear it), it's autotuned onto the melody in the " +
+                "background, then you introduce it and it plays. voice=robot uses an autotuned robot singer instead. Saved as a .wav in " +
+                "Music\\Gruby Songs. ALWAYS use this when asked to sing; never just sing in your normal voice. " +
                 "Use for songs, jingles, birthday songs, diss tracks, lullabies, raps. Write the lyrics yourself unless the user gives them: " +
                 "4-8 short rhyming lines with a hook. Styles: " + styleList + ".",
             Parameters = Schema.Object()
@@ -124,7 +216,7 @@ public static class FunTools
                 .Str("style", "Music style.", enumValues: styleNames)
                 .Int("bpm", "Tempo (optional).", min: 50, max: 180)
                 .Str("title", "Song title (for the file name).")
-                .Str("voice", "gruby (you sing it live, default) | robot (autotuned robot singer)", enumValues: new[] { "gruby", "robot" }).Build(),
+                .Str("voice", "gruby (your own voice, default) | robot (autotuned robot singer)", enumValues: new[] { "gruby", "robot" }).Build(),
             Audience = ToolAudience.Live,
             BaseRisk = RiskLevel.Safe,
             Timeout = TimeSpan.FromSeconds(90),
@@ -136,34 +228,21 @@ public static class FunTools
                 var title = a.StrOrNull("title") ?? string.Join(" ", lyrics.Split(new[] { ' ', '\n' }, StringSplitOptions.RemoveEmptyEntries).Take(4));
                 var file = Path.Combine(p.SongsFolder(), $"{SafeFileName(title)} ({DateTime.Now:yyyy-MM-dd HH-mm}).wav");
                 int? bpm = a.ContainsKey("bpm") ? (int)a.Int("bpm") : null;
-                bool live = (a.StrOrNull("voice") ?? p.Settings().SingVoice) != "robot" && p.ConversationActive() && p.Player is not null && p.TapGrubyVoice is not null;
+                bool live = (a.StrOrNull("voice") ?? p.Settings().SingVoice) != "robot" && p.ConversationActive() && p.Player is not null
+                            && p.TapGrubyVoice is not null && p.MuteGruby is not null;
                 if (live)
                 {
-                    // Gruby performs it himself over the beat; his voice is recorded into the saved song.
-                    var beat = await Task.Run(() => SongMaker.Make(lyrics, a.StrOrNull("style"), bpm, vocals: false), ctx.CancellationToken);
-                    const double beatGain = 0.5;
-                    var rec = new LiveRecorder();
-                    var tap = p.TapGrubyVoice!(rec.Add);
-                    p.Player!.Play(Synth.ToPcm16(beat.Samples, 0.9 * Volume(p) * beatGain), loop: false, gateMic: true);
-                    _ = Task.Run(async () =>
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(beat.Seconds + 4));
-                        tap.Dispose();
-                        if (rec.Count == 0) return;
-                        try
-                        {
-                            Synth.WriteWav(file, Synth.ToPcm16(rec.MixOver(beat.Samples, beatGain), 0.9));
-                            p.Notify?.Invoke("🎵 Saved the song: " + Path.GetFileName(file));
-                        }
-                        catch (IOException) { }
-                    });
+                    // Gruby reads the lyrics once, muted; that take is cut into words and autotuned onto the melody in the
+                    // background. When the song is ready he gets an event, says one line, and then it plays.
+                    var job = new SingJob(p, lyrics, a.StrOrNull("style"), bpm, file);
+                    if (!job.Start()) return ToolResult.Fail("Already making a song. Wait for it to finish.");
                     return ToolResult.Success(new JsonObject
                     {
-                        ["status"] = "the beat is playing", ["style"] = beat.Style.Name, ["bpm"] = beat.Bpm, ["key"] = beat.Key,
-                        ["seconds"] = Math.Round(beat.Seconds), ["saving_to"] = file,
-                        ["now"] = $"SING IT NOW with your own voice, starting right away: really sing, not talk. Melody going up and down, " +
-                                  $"stretch the long words, keep the rhythm on the beat ({beat.Bpm} bpm), line by line, with energy and feeling " +
-                                  $"({beat.Style.Vibe}). Sing exactly these lyrics, nothing before them; a quick ad-lib at the end is fine:\n{lyrics}",
+                        ["status"] = "recording your voice for the song (the user can't hear this take)",
+                        ["now"] = "Read the lyrics out loud NOW, exactly as written: clearly, a bit slowly and rhythmically, with " +
+                                  "feeling, and a ONE-SECOND PAUSE after every line. Say NOTHING before or after them: no intro, no " +
+                                  "comments (it all goes into the song). Then stay silent: the song gets made in the background and " +
+                                  "you'll get a \"song ready\" event.\n" + lyrics,
                     });
                 }
                 var voice = p.Voice;

@@ -177,6 +177,9 @@ public sealed class GrubyHost : IAsyncDisposable
             Speaker = platform.Speaker, Player = platform.SoundPlayer, Voice = platform.SingingVoice, Settings = () => Settings.Current,
             ConversationActive = () => Brain.IsActive,
             TapGrubyVoice = handler => { Brain.ModelAudio += handler; return new Unsubscribe(() => Brain.ModelAudio -= handler); },
+            TapTurnDone = handler => { Brain.TurnCompleted += handler; return new Unsubscribe(() => Brain.TurnCompleted -= handler); },
+            MuteGruby = on => Brain.MuteVoice = on,
+            TellGruby = ev => Brain.DeliverEvent(ev, wake: false),
             Notify = text => Brain.Notify(text, NoticeKind.Info),
             SongsFolder = () => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic) is { Length: > 0 } music ? music : paths.RoamingDir, "Gruby Songs"),
         }));
