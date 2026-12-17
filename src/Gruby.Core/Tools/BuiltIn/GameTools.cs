@@ -27,7 +27,7 @@ public static partial class DesktopTools
                 "hold = hold keys (e.g. \"w\", \"w+d\", \"space\") for `seconds`, optionally aiming (box or x,y) and holding fire " +
                 "(for platformers/driving/any game: several hold calls in a row make real moves). aim = move the mouse to box/x,y " +
                 "and click (`clicks`) or hold fire for `seconds`. stop = stop autoplay. For turn-based games (chess, cards) use " +
-                "mission + look + board + mouse instead; for chess, chess_move gives you a strong move.",
+                "look + board + mouse instead (best: delegate the whole game to a subagent); chess_move gives a strong chess move.",
             Parameters = Schema.Object()
                 .Str("action", "autoplay|hold|aim|stop|status", required: true, enumValues: new[] { "autoplay", "hold", "aim", "stop", "status" })
                 .Str("keys", "For hold: keys held together, e.g. w | w+d | space | left").Num("seconds", "How long (0.1-10).", min: 0.1, max: 10)
@@ -36,7 +36,6 @@ public static partial class DesktopTools
                 .Num("minutes", "For autoplay (default 5, max 60).", min: 0.2, max: 60)
                 .Str("game", "Game name if known (e.g. diep.io): enables its extras like stat upgrades.").Build(),
             BaseRisk = RiskLevel.Low,
-            Audience = ToolAudience.Live,
             Timeout = TimeSpan.FromSeconds(30),
             IsEnabled = on,
             Handler = async (a, ctx) =>
@@ -51,6 +50,8 @@ public static partial class DesktopTools
                 if (!win.IsForeground) { d.Windows?.Focus(win.Handle); await Task.Delay(250, ctx.CancellationToken); }
 
                 (int x, int y)? aim = null;
+                if ((a.ContainsKey("box") || a.ContainsKey("x")) && LookGate(d.LatestImage(ctx.Caller.Id)?.Time, DateTimeOffset.Now) is { } blind)
+                    return ToolResult.Fail(blind);
                 if (a.StrOrNull("box") is { Length: > 0 } bt)
                 {
                     if (ParseBox(bt) is not { } b) return ToolResult.Fail("box must be [ymin, xmin, ymax, xmax] in 0-1000.");

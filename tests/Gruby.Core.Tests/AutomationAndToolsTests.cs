@@ -1242,6 +1242,8 @@ public class GamesAndLoopsTests
     [InlineData("poď hrať diep", "Jasné, ideme na to!", 0, true)]     // a promise to act, even if the verb wasn't caught
     [InlineData("otvor youtube shorts a scrolluj", "Hneď to bude.", 0, true)]
     [InlineData("zahraj šach", "Jasné!", 3, false)]                    // he did act
+    [InlineData("zahraj šach", "", 0, true)]                           // total silence: no words, no tools
+    [InlineData("play chess", "", 0, true)]
     [InlineData("ako sa máš", "Mám sa dobre, a ty?", 0, false)]
     [InlineData("prečo to nejde", "Lebo stránka nenačítala.", 0, false)]
     [InlineData("prihlás sa do banky", "To nemôžem, heslo musíš zadať ty.", 0, false)]
@@ -1261,7 +1263,7 @@ public class GamesAndLoopsTests
         r.ReportTurn(0, "Jasné, ideme na to!", t.AddSeconds(1));
         Assert.Null(r.NextNudge(t.AddSeconds(3), TimeSpan.FromSeconds(5), true));         // waits longer after a talk-only answer
         var n2 = r.NextNudge(t.AddSeconds(6), TimeSpan.FromSeconds(5), true);
-        Assert.Contains("TALKING", n2);
+        Assert.Contains("NOTHING happened", n2);
         for (int i = 0; i < 3 && ended is null; i++) r.ReportTurn(0, "Jasné, ideme na to!", t.AddSeconds(7 + i));
         Assert.NotNull(ended);                                                             // stuck → ended, no endless repeats
         Assert.True(Gruby.Core.Orchestration.MissionRunner.Similar("Jasné, ideme na to!", "jasné ideme na to"));

@@ -681,7 +681,7 @@ public sealed class GrubyBrain : IAsyncDisposable
                 break;
             case TurnCompleteEvent:
                 _lastActivity = DateTimeOffset.Now;
-                FlushTurn();
+                FlushTurn(turnDone: true);
                 CheckTpm();
                 TurnCompleted?.Invoke();
                 if (State is BrainState.Thinking) SetState(BrainState.Listening);
@@ -854,9 +854,10 @@ public sealed class GrubyBrain : IAsyncDisposable
 
     // ===================================================================== transcripts & episodes
 
-    private void FlushTurn() { lock (_turnLock) FlushTurnUnlocked(); }
+    private void FlushTurn(bool turnDone = false) { lock (_turnLock) FlushTurnUnlocked(turnDone); }
 
-    private void FlushTurnUnlocked()
+    /// <param name="turnDone">Gruby's turn ended (so silence now means he really did nothing).</param>
+    private void FlushTurnUnlocked(bool turnDone = false)
     {
         var u = _userTurn.ToString().Trim();
         var g = _grubyTurn.ToString().Trim();
@@ -873,13 +874,14 @@ public sealed class GrubyBrain : IAsyncDisposable
         // Safety net: he said "sure / one sec / take your time" to a PC request but called no tool, so nothing happened.
         int calls = Interlocked.Exchange(ref _turnToolCalls, 0);
         if (u.Length > 0) { _lastUserAsk = u; _lastUserSaid = u; }
-        if (g.Length > 0 && _lastUserAsk is { } ask && _settings().AllowDesktopControl && ActionNudge.ShouldNudge(ask, g, calls))
+        // (also when he went completely silent: no words and no tools is the worst case of "did nothing")
+        if ((g.Length > 0 || turnDone) && _lastUserAsk is { } ask && _settings().AllowDesktopControl && ActionNudge.ShouldNudge(ask, g, calls))
         {
             if (!_nudgedFor.Equals(ask)) { _nudgedFor = ask; _nudges = 0; }
             if (_nudges < ActionNudge.MaxNudges)
                 DeliverEvent(_nudges++ == 0 ? ActionNudge.Text : ActionNudge.Again, wake: false);
         }
-        if (g.Length > 0 || calls > 0) Missions.ReportTurn(calls, g, DateTimeOffset.Now);
+        if (g.Length > 0 || calls > 0 || turnDone) Missions.ReportTurn(calls, g, DateTimeOffset.Now);
         if (calls > 0) _lastUserAsk = null;
         if (_ambientPending && g.Length > 0 && u.Length == 0)
         {
