@@ -560,6 +560,14 @@ public partial class DashboardWindow : Window
             : $"Right now subagents use: {_host.ResolveWorkerModel()}" + (e.WorkerModel != "auto" && Gruby.Core.Gemini.ModelCatalog.Match(_host.AvailableModels, e.WorkerModel) is null
                 ? $"  (nothing matching “{e.WorkerModel}” on this key, so Flash-Lite is used)" : ""));
 
+        p = Section("Brains");
+        Hint(p, $"Gruby's voice runs on {_host.ResolvedLiveModel ?? e.LiveModel}, which is built for fast conversation. For hard questions " +
+                "(math, code, plans, “why” questions) he can ask a stronger reasoning model first. Each use is one extra request on your key.");
+        Check(p, "Let Gruby think hard on tricky questions (smarter answers, a second or two slower)", e.ThinkHard, v => e.ThinkHard = v);
+        Combo(p, "Reasoning model", new[] { "auto" }.Concat(candidates).ToArray(), e.SmartModel, v => e.SmartModel = v, editable: true);
+        Hint(p, _host.AvailableModels.Count == 0 ? "“auto” = the newest Flash model your key has."
+            : $"Right now: {_host.ResolveSmartModel()}");
+
         p = Section("Voice & personality");
         Hint(p, "Gruby's personality is fixed; these tune how it comes across.");
         Combo(p, "Voice", new[] { "Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus",

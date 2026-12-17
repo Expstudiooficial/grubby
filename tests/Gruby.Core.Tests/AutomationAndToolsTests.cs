@@ -352,3 +352,30 @@ public class CalculatorExtraTests
     [InlineData("2*-3", -6)]
     public void More_cases(string expr, double expected) => Assert.Equal(expected, Gruby.Core.Tools.BuiltIn.Calculator.Evaluate(expr), 6);
 }
+
+public class ThinkToolTests
+{
+    private static Gruby.Core.Gemini.ModelInfo M(string id, string method = "generateContent") => new("models/" + id, id, "1", new[] { method }, 1, 1);
+
+    [Fact]
+    public void Smart_model_is_the_newest_stable_flash_not_lite_not_pro()
+    {
+        var models = new[] { M("gemini-3.0-flash"), M("gemini-3.5-flash-lite"), M("gemini-3.5-flash"), M("gemini-3.5-flash-preview-09"),
+                             M("gemini-3.5-pro"), M("gemini-4-live", "bidiGenerateContent"), M("gemini-3.5-flash-tts") };
+        Assert.Equal("gemini-3.5-flash", Gruby.Core.Gemini.ModelCatalog.PickSmart(models));
+        Assert.Equal("gemini-3.5-flash-lite", Gruby.Core.Gemini.ModelCatalog.PickSmart(new[] { M("gemini-3.5-flash-lite") }));
+        Assert.Null(Gruby.Core.Gemini.ModelCatalog.PickSmart(Array.Empty<Gruby.Core.Gemini.ModelInfo>()));
+    }
+
+    [Fact]
+    public void Think_request_carries_question_context_and_chat()
+    {
+        var req = ThinkTool.BuildRequest("Is 1013 prime?", "user is doing homework", "You: help me with math");
+        var text = req.ToJsonString();
+        Assert.Contains("1013", text);
+        Assert.Contains("homework", text);
+        Assert.Contains("help me with math", text);
+        Assert.Contains("reasoning engine", req["systemInstruction"]!.ToJsonString());
+        Assert.True(ThinkTool.BuildRequest("q", new string('x', 100_000), null).ToJsonString().Length < 20_000);
+    }
+}

@@ -123,6 +123,13 @@ public sealed class GrubyHost : IAsyncDisposable
         };
         Automations.Fired += OnAutomationFired;
         Tools.Register(AutomationTools.Create(Automations));
+        var think = ThinkTool.Create(new ThinkTool.Deps
+        {
+            Rest = Rest, Model = ResolveSmartModel,
+            ChatHistory = () => Brain is null ? null : Memory.BuildChatContext(Brain.ConversationId, 12, 6_000),
+            Enabled = () => Settings.Current.ThinkHard,
+        });
+        Tools.Register(think);
         Tools.RegisterAll(PowerTools.Create(new PowerTools.Deps
         {
             Desktop = Desktop, Extras = platform.Extras, NotesFile = Path.Combine(paths.RoamingDir, "notes.json"),
@@ -269,6 +276,15 @@ public sealed class GrubyHost : IAsyncDisposable
         var m = ModelCatalog.Match(AvailableModels, want);
         if (m is null) Log.Warn("models", $"No model matching “{want}” is available to this key; subagents use {flashLite}.");
         return m ?? flashLite;
+    }
+
+    /// <summary>Model for hard questions (think tool): "auto" = newest Flash this key lists; else matched by name; else Flash-Lite.</summary>
+    public string ResolveSmartModel()
+    {
+        var want = Settings.Current.SmartModel;
+        if (AvailableModels.Count == 0) return want == "auto" ? FallbackWorkerModel : want;
+        if (want != "auto" && ModelCatalog.Match(AvailableModels, want) is { } m) return m;
+        return ModelCatalog.PickSmart(AvailableModels) ?? ResolveWorkerModel();
     }
 
     public string ResolveUtilityModel() =>

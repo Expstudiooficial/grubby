@@ -231,6 +231,25 @@ public static class ModelCatalog
         return candidates.FirstOrDefault(c => c.Contains("latest")) ?? candidates.FirstOrDefault();
     }
 
+    /// <summary>
+    /// Model for the think tool: the newest stable Flash (not Lite) text model this key lists, else the newest Flash-Lite.
+    /// Pro models are skipped on purpose: their free-tier limits are much tighter.
+    /// </summary>
+    public static string? PickSmart(IEnumerable<ModelInfo> models)
+    {
+        var flash = models
+            .Where(m => m.Methods.Contains("generateContent"))
+            .Select(m => m.Id)
+            .Where(id => id.StartsWith("gemini-") && id.Contains("flash", StringComparison.OrdinalIgnoreCase) && !id.Contains("lite"))
+            .Where(id => !id.Contains("tts") && !id.Contains("image") && !id.Contains("live") && !id.Contains("audio"))
+            .Select(id => (id, ver: ParseVersion(id), preview: id.Contains("preview") || id.Contains("exp")))
+            .Where(x => x.ver is not null)
+            .OrderByDescending(x => x.ver!.Value).ThenBy(x => x.preview).ThenBy(x => x.id.Length)
+            .Select(x => x.id)
+            .FirstOrDefault();
+        return flash ?? PickNewestFlashLite(models);
+    }
+
     /// <summary>Text models this key can use for subagents (newest first), for the settings picker.</summary>
     public static IReadOnlyList<string> WorkerCandidates(IEnumerable<ModelInfo> models) => models
         .Where(m => m.Methods.Contains("generateContent"))

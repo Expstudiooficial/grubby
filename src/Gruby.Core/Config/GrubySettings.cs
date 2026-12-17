@@ -26,6 +26,10 @@ public sealed class GrubySettings
     public string WorkerModel { get; set; } = "auto";
     /// <summary>Used for cheap internal jobs (session summaries). "auto" = same as worker.</summary>
     public string UtilityModel { get; set; } = "auto";
+    /// <summary>Model behind the think tool (hard questions). "auto" = newest Flash; any listed model can be named (substring ok).</summary>
+    public string SmartModel { get; set; } = "auto";
+    /// <summary>Let Gruby hand hard questions to the smarter model (one extra request each time).</summary>
+    public bool ThinkHard { get; set; } = true;
 
     // --- Voice & personality bounds --------------------------------------------------------
     public string Voice { get; set; } = "Puck";
@@ -174,6 +178,7 @@ public sealed class GrubySettings
         if (AutoApproveUpTo > RiskLevel.Medium) AutoApproveUpTo = RiskLevel.Medium; // High+ always confirm
         if (string.IsNullOrWhiteSpace(LiveModel)) LiveModel = "gemini-4-live";
         if (string.IsNullOrWhiteSpace(WorkerModel)) WorkerModel = "auto";
+        if (string.IsNullOrWhiteSpace(SmartModel)) SmartModel = "auto";
         if (string.IsNullOrWhiteSpace(Voice)) Voice = "Puck";
     }
 }
