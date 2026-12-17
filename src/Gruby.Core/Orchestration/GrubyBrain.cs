@@ -123,6 +123,14 @@ public sealed class GrubyBrain : IAsyncDisposable
         _tasks.TaskChanged += OnTaskChanged;
         _kill.Triggered += OnEmergencyStop;
         _kill.Triggered += () => Missions.End("emergency stop");
+        _kill.Triggered += () => Autopilot.Stop("emergency stop");
+        Autopilot.Started += name => Raise($"🎮 {Capitalize(name)}… (say “stop” or grab the mouse to take over)", NoticeKind.Info);
+        Autopilot.Ended += (name, how) =>
+        {
+            Raise($"🎮 Done {name}: {how}", NoticeKind.Info);
+            if (_active && _session?.IsConnected == true)
+                DeliverEvent($"[GRUBY SYSTEM EVENT] Stopped {name}: {how}. Tell the user in one short line (don't repeat earlier lines).", wake: false);
+        };
         Missions.Started += m => Raise($"🎯 On it until it's done: {m.Goal}  (say “stop” to end)", NoticeKind.Info);
         Missions.Ended += (m, reason, byGruby) =>
         {
@@ -284,9 +292,13 @@ public sealed class GrubyBrain : IAsyncDisposable
 
     /// <summary>The goal Gruby keeps working on until it's done or the user says stop (games, long jobs).</summary>
     public MissionRunner Missions { get; } = new();
+    /// <summary>Hands-free loops (game autoplay, shorts scrolling) running on their own.</summary>
+    public Autopilot Autopilot { get; } = new();
+    private static string Capitalize(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
     private int _turnToolCalls;
     private string? _lastUserAsk;
     private string _nudgedFor = "";
+    private int _nudges;
 
     /// <summary>Second player (songs Gruby performs over, ambience): its music level feeds the echo gate.</summary>
     public ISoundPlayer? SidePlayer { get; set; }
@@ -857,14 +869,17 @@ public sealed class GrubyBrain : IAsyncDisposable
         catch (Exception ex) { Log.Error("brain", "Transcript write failed", ex); }
         if (u.Length > 0) { UserTranscript?.Invoke(u, true); Interlocked.Exchange(ref _unansweredAmbient, 0); }
         if (u.Length > 0 && Missions.Current is not null && MissionRunner.IsStop(u)) Missions.End("you said stop");
+        if (u.Length > 0 && Autopilot.Current is not null && (MissionRunner.IsStop(u) || ActionNudge.IsStopWord(u))) Autopilot.Stop("you said stop");
         // Safety net: he said "sure / one sec / take your time" to a PC request but called no tool, so nothing happened.
         int calls = Interlocked.Exchange(ref _turnToolCalls, 0);
         if (u.Length > 0) { _lastUserAsk = u; _lastUserSaid = u; }
-        if (g.Length > 0 && _lastUserAsk is { } ask && _settings().AllowDesktopControl && ActionNudge.ShouldNudge(ask, g, calls) && !_nudgedFor.Equals(ask))
+        if (g.Length > 0 && _lastUserAsk is { } ask && _settings().AllowDesktopControl && ActionNudge.ShouldNudge(ask, g, calls))
         {
-            _nudgedFor = ask;
-            DeliverEvent(ActionNudge.Text, wake: false);
+            if (!_nudgedFor.Equals(ask)) { _nudgedFor = ask; _nudges = 0; }
+            if (_nudges < ActionNudge.MaxNudges)
+                DeliverEvent(_nudges++ == 0 ? ActionNudge.Text : ActionNudge.Again, wake: false);
         }
+        if (g.Length > 0 || calls > 0) Missions.ReportTurn(calls, g, DateTimeOffset.Now);
         if (calls > 0) _lastUserAsk = null;
         if (_ambientPending && g.Length > 0 && u.Length == 0)
         {
@@ -1002,22 +1017,46 @@ public sealed class GrubyBrain : IAsyncDisposable
 /// <summary>Catches "I'll do it" replies to PC requests that never called a tool.</summary>
 public static class ActionNudge
 {
+    private const System.Text.RegularExpressions.RegexOptions O =
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant;
+
+    // English + Slovak/Czech (the user's languages) + a few common German/Spanish verbs.
     private static readonly System.Text.RegularExpressions.Regex Command = new(
         @"\b(click|press|tap|open|launch|start|play|pause|resume|skip|type|write|search|scroll|close|go to|select|drag|move|turn (on|off)|mute|unmute|" +
-        @"put on|switch to|minimi[sz]e|maximi[sz]e|download|install|send|fill|log ?in|sign ?in|navigate|sing|make (me )?a song|rap)\b",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+        @"put on|switch to|minimi[sz]e|maximi[sz]e|download|install|send|fill|log ?in|sign ?in|navigate|sing|make (me )?a song|rap|" +
+        @"klikn\w*|otvor\w*|otevř\w*|otevr\w*|spust\w*|zahraj\w*|hraj\w*|hrajme|pust\w*|napíš\w*|napis\w*|napiš\w*|hľadaj|hladaj|vyhľadaj|vyhladaj|" +
+        @"nájdi|najdi|posuň\w*|posun\w*|scrolluj|skroluj|skroll\w*|zatvor\w*|zavri|zavři|choď|chod|jdi|prejdi|stlač\w*|stlac\w*|zmáčkni|zmackni|" +
+        @"vypni|zapni|nainštaluj|nainstaluj|stiahni|stáhni|stahni|pošli|posli|vyplň|vyplni|prihlás\w*|prihlas\w*|vyber|presuň|presun|ťahaj|tahaj|" +
+        @"sprav|urob|udělej|udelej|skús|skus|zkus|pokračuj|pokracuj|daj|dej|ukáž|ukaz|" +
+        @"klick\w*|öffne|offne|spiel\w*|haz|abre|juega)\b", O);
     private static readonly System.Text.RegularExpressions.Regex Question = new(
-        @"^\s*(how|why|what|when|who|which|do you|did you|have you|is it|are you|should i|can i)\b",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+        @"^\s*(how|why|what|when|who|which|do you|did you|have you|is it|are you|should i|can i|ako|prečo|preco|čo|co|kedy|kto|ktor\w*|" +
+        @"jak|proč|proc|kdy|wie|warum|was)\b", O);
     private static readonly System.Text.RegularExpressions.Regex Declined = new(
-        @"\b(can'?t|cannot|not allowed|won'?t|unable|blocked|excluded|need your|you need to|captcha|password|log ?in yourself)\b",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+        @"\b(can'?t|cannot|not allowed|won'?t|unable|blocked|excluded|need your|you need to|captcha|password|log ?in yourself|" +
+        @"nemôžem|nemozem|nemůžu|nemuzu|neviem|nevím|nevim|nedá sa|neda sa|nejde to|heslo|musíš|musis|potrebujem tvoj\w*|prihlás sa)\b", O);
+    // "sure, let's go" / "jasné, ideme na to": a promise to act, in any of the user's languages
+    private static readonly System.Text.RegularExpressions.Regex Promise = new(
+        @"\b(on it|let'?s go|let me|i'?ll|i will|right away|one sec|take your time|here we go|" +
+        @"ideme na to|idem na to|ideme|poďme|podme|pojďme|pojdme|hneď|hned|spravím|spravim|urobím|urobim|udělám|udelam|zahrám|zahram|pustím|pustim|" +
+        @"otvorím|otvorim|kliknem|kliknu|idem hrať|idem hrat|počkaj|pockaj|moment\w*|vamos|los geht'?s|mach ich)\b", O);
 
     public const string Text =
-        "[GRUBY SYSTEM EVENT] You replied to the user's request but called no tool, so nothing happened on the PC. Do it now with your " +
-        "tools (look, then click/type/open), in this turn, without asking again or saying you'll do it. Don't mention this note.";
+        "[GRUBY SYSTEM EVENT] You answered the user (e.g. \"sure, let's go\") but called NO tool, so NOTHING happened on the PC. Do it " +
+        "now with your tools (look, then mouse/keyboard/game/open), in this turn. Don't say you'll do it, don't ask again, don't mention this note.";
+
+    public const string Again =
+        "[GRUBY SYSTEM EVENT] Still nothing done: again no tool call. Stop talking. Call look now, then act on what you see " +
+        "(mouse/keyboard/game). If you truly can't, say exactly what blocks you in one short sentence.";
+
+    private static readonly System.Text.RegularExpressions.Regex StopSk = new(@"\b(stop|stoj|prestaň|prestan|dosť|dost|koniec|skonči|skonci|zastav\w*|přestaň|prestan|konec|dost)\b", O);
+    /// <summary>"Stop" in the user's other languages (Slovak/Czech).</summary>
+    public static bool IsStopWord(string text) => StopSk.IsMatch(text);
+
+    /// <summary>How many times one request may be nudged.</summary>
+    public const int MaxNudges = 2;
 
     public static bool ShouldNudge(string userAsk, string grubyReply, int toolCalls) =>
-        toolCalls == 0 && Command.IsMatch(userAsk) && !Question.IsMatch(userAsk) &&
-        !grubyReply.TrimEnd().EndsWith('?') && !Declined.IsMatch(grubyReply);
+        toolCalls == 0 && !Question.IsMatch(userAsk) && !grubyReply.TrimEnd().EndsWith('?') && !Declined.IsMatch(grubyReply) &&
+        (Command.IsMatch(userAsk) || Promise.IsMatch(grubyReply));
 }

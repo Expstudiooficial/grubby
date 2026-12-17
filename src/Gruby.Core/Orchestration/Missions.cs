@@ -15,6 +15,9 @@ public sealed class Mission
     public int Steps { get; set; }
     public DateTimeOffset LastNudge { get; set; } = DateTimeOffset.MinValue;
     public DateTimeOffset WaitUntil { get; set; } = DateTimeOffset.MinValue;
+    /// <summary>Nudges in a row he answered by talking instead of acting (or by repeating himself).</summary>
+    public int IdleReplies { get; set; }
+    public string LastReply { get; set; } = "";
 }
 
 public sealed class MissionRunner
@@ -60,6 +63,40 @@ public sealed class MissionRunner
         }
     }
 
+    /// <summary>Answers to nudges that only talk get the next nudge later and later; four in a row ends the mission (he's stuck,
+    /// and the user would otherwise hear the same line forever).</summary>
+    public const int MaxIdleReplies = 4;
+
+    public void ReportTurn(int toolCalls, string reply, DateTimeOffset now)
+    {
+        Mission? m;
+        lock (_lock)
+        {
+            m = _current;
+            if (m is null || now - m.LastNudge > TimeSpan.FromSeconds(45)) return;
+            bool repeated = reply.Length > 0 && Similar(reply, m.LastReply);
+            if (reply.Length > 0) m.LastReply = reply;
+            if (toolCalls > 0 && !repeated) { m.IdleReplies = 0; return; }
+            if (toolCalls > 0) return;
+            m.IdleReplies++;
+            if (m.IdleReplies < MaxIdleReplies) return;
+        }
+        End("I got stuck: I kept talking instead of acting", byGruby: true);
+    }
+
+    /// <summary>Two replies say basically the same thing (word overlap).</summary>
+    public static bool Similar(string a, string b)
+    {
+        static HashSet<string> W(string s) => Regex.Matches(s.ToLowerInvariant(), @"\p{L}+").Select(m => m.Value).Where(w => w.Length > 2).ToHashSet();
+        var x = W(a); var y = W(b);
+        if (x.Count < 3 || y.Count < 3)
+        {
+            static string N(string s) => string.Join(" ", Regex.Matches(s.ToLowerInvariant(), @"\p{L}+").Select(m => m.Value));
+            return N(a).Length > 0 && N(a) == N(b);
+        }
+        return (double)x.Intersect(y).Count() / x.Union(y).Count() >= 0.6;
+    }
+
     /// <summary>The "keep going" note to send now, or null. Only when Gruby has gone quiet and isn't mid-action.</summary>
     public string? NextNudge(DateTimeOffset now, TimeSpan quietFor, bool connected)
     {
@@ -70,7 +107,8 @@ public sealed class MissionRunner
             m = _current;
         }
         if (now - m.Started > TimeSpan.FromMinutes(m.MaxMinutes)) { End($"time limit ({m.MaxMinutes} min) reached"); return null; }
-        if (!connected || now < m.WaitUntil || quietFor < MinQuiet || now - m.LastNudge < MinGap) return null;
+        var gap = TimeSpan.FromSeconds(MinGap.TotalSeconds * Math.Pow(2, Math.Min(m.IdleReplies, 4)));
+        if (!connected || now < m.WaitUntil || quietFor < MinQuiet || now - m.LastNudge < gap) return null;
         lock (_lock)
         {
             if (!ReferenceEquals(_current, m)) return null;
@@ -78,11 +116,15 @@ public sealed class MissionRunner
             m.LastNudge = now;
         }
         var mins = (int)(now - m.Started).TotalMinutes;
+        if (m.IdleReplies > 0)
+            return $"[mission (from your runtime): you answered the last {m.IdleReplies} reminder(s) by TALKING, and nothing happened on " +
+                   $"screen. Goal: \"{m.Goal}\". Do NOT speak now. Call look, then act (mouse / keyboard / game tool). If it can't be done, " +
+                   "call mission(action=stop, reason=…). Don't mention this note.]";
         return $"[mission (from your runtime, not the user): keep going on \"{m.Goal}\", step {m.Steps}, {mins} min in. Look at the screen " +
                "(your video feed, or look), then do the next step yourself; several actions in a row are fine. Don't ask whether to continue " +
                "and don't recap. If you have to wait (the opponent's move, a page loading, a download), call mission(action=wait, seconds=…). " +
                "When the goal is reached, call mission(action=done, summary=…); if it's impossible, mission(action=stop, reason=…). " +
-               "Only speak if something worth saying happened (a good move, a problem, the result). Don't mention this note.]";
+               "Stay SILENT unless something worth saying happened (a great move, a problem, the result); never repeat yourself. Don't mention this note.]";
     }
 
     private static readonly Regex StopWords = new(@"\b(stop|quit|enough|cancel|pause|halt|that'?s it)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);

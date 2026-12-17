@@ -1,0 +1,56 @@
+using Gruby.Core.Diagnostics;
+
+namespace Gruby.Core.Orchestration;
+
+/// <summary>
+/// Long-running hands-free jobs that run on their own, without the voice model in the loop every step (playing a chess game,
+/// scrolling shorts when they end…). One at a time. Stops on "stop", the emergency stop, or its own end.
+/// </summary>
+public sealed class Autopilot
+{
+    private readonly object _lock = new();
+    private CancellationTokenSource? _cts;
+    private string? _name;
+    private string _status = "";
+
+    public string? Current { get { lock (_lock) return _name; } }
+    public string Status { get { lock (_lock) return _status; } }
+
+    /// <summary>(name)</summary>
+    public event Action<string>? Started;
+    /// <summary>(name, how it ended)</summary>
+    public event Action<string, string>? Ended;
+    /// <summary>Something Gruby should know/say (game over, stuck…).</summary>
+    public event Action<string>? Report;
+
+    /// <summary>Start <paramref name="job"/> (replacing any running one). The job gets a token and a status setter.</summary>
+    public void Start(string name, Func<CancellationToken, Action<string>, Task<string>> job)
+    {
+        Stop("replaced by " + name);
+        var cts = new CancellationTokenSource();
+        lock (_lock) { _cts = cts; _name = name; _status = "starting"; }
+        Started?.Invoke(name);
+        _ = Task.Run(async () =>
+        {
+            string how;
+            try { how = await job(cts.Token, s => { lock (_lock) if (ReferenceEquals(_cts, cts)) _status = s; }).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; } // Stop() already reported it
+            catch (Exception ex) { how = "failed: " + ex.Message; Log.Warn("autopilot", $"{name} failed: {ex}"); }
+            bool mine;
+            lock (_lock) { mine = ReferenceEquals(_cts, cts); if (mine) { _cts = null; _name = null; } }
+            if (mine) Ended?.Invoke(name, how);
+        });
+    }
+
+    public bool Stop(string reason)
+    {
+        CancellationTokenSource? cts; string? name;
+        lock (_lock) { cts = _cts; name = _name; _cts = null; _name = null; }
+        if (cts is null) return false;
+        cts.Cancel();
+        Ended?.Invoke(name!, reason);
+        return true;
+    }
+
+    public void Tell(string message) => Report?.Invoke(message);
+}

@@ -31,6 +31,9 @@ public interface IScreenCapture
         IReadOnlyList<ScreenRect> redactions);
     /// <summary>Tiny grayscale thumbnail for change detection (cheap; no encoding).</summary>
     byte[] Thumbnail(ScreenRect rect, int width, int height);
+    /// <summary>Small RGB picture (r,g,b bytes per pixel) for fast local game vision. Default: gray copied to all channels.</summary>
+    byte[] ColorThumbnail(ScreenRect rect, int width, int height) =>
+        Thumbnail(rect, width, height).SelectMany(g => new[] { g, g, g }).ToArray();
     /// <summary>OCR of a rectangle, if the platform offers it. Returns null when OCR is unavailable.</summary>
     Task<string?> RecognizeTextAsync(ScreenRect rect, CancellationToken ct);
     /// <summary>Capture one window's own pixels, even when other windows cover it (so Gruby can work behind yours).</summary>

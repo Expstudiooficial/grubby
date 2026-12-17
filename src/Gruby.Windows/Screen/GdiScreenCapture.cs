@@ -201,6 +201,47 @@ public sealed class GdiScreenCapture : IScreenCapture
     }
 
     /// <summary>StretchBlt (HALFTONE) straight into a tiny bitmap, then grayscale. ~1 ms.</summary>
+    /// <summary>Small RGB picture of a screen rectangle (3 bytes per pixel, r g b), for fast local game vision.</summary>
+    public byte[] ColorThumbnail(ScreenRect rect, int width, int height)
+    {
+        if (rect.IsEmpty) return new byte[width * height * 3];
+        var screenDc = GetDC(IntPtr.Zero);
+        var memDc = CreateCompatibleDC(screenDc);
+        var hbmp = CreateCompatibleBitmap(screenDc, width, height);
+        var old = SelectObject(memDc, hbmp);
+        try
+        {
+            SetStretchBltMode(memDc, HALFTONE);
+            StretchBlt(memDc, 0, 0, width, height, screenDc, rect.X, rect.Y, rect.Width, rect.Height, SRCCOPY);
+            SelectObject(memDc, old);
+            using var bmp = Image.FromHbitmap(hbmp);
+            using var bmp24 = bmp.Clone(new Rectangle(0, 0, width, height), PixelFormat.Format24bppRgb);
+            var data = bmp24.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            try
+            {
+                var rgb = new byte[width * height * 3];
+                var row = new byte[data.Stride];
+                for (int y = 0; y < height; y++)
+                {
+                    Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, data.Stride);
+                    for (int x = 0; x < width; x++)
+                    {
+                        int o = (y * width + x) * 3;
+                        rgb[o] = row[x * 3 + 2]; rgb[o + 1] = row[x * 3 + 1]; rgb[o + 2] = row[x * 3];
+                    }
+                }
+                return rgb;
+            }
+            finally { bmp24.UnlockBits(data); }
+        }
+        finally
+        {
+            DeleteObject(hbmp);
+            DeleteDC(memDc);
+            ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
     public byte[] Thumbnail(ScreenRect rect, int width, int height)
     {
         if (rect.IsEmpty) return new byte[width * height];

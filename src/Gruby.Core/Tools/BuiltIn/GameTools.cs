@@ -1,0 +1,338 @@
+using System.Text.Json.Nodes;
+using Gruby.Core.Games;
+using Gruby.Core.Imaging;
+using Gruby.Core.Platform;
+using Gruby.Core.Security;
+
+namespace Gruby.Core.Tools.BuiltIn;
+
+/// <summary>
+/// Playing games and other hands-free loops. Live games need fast hands, so these run locally many times a second:
+/// the voice model starts/steers them instead of doing every keypress itself.
+/// </summary>
+public static partial class DesktopTools
+{
+    public static IEnumerable<ToolDefinition> CreateGames(DesktopContext d)
+    {
+        Func<bool> on = () => d.Input is not null && d.Screen is not null && d.Settings().AllowDesktopControl;
+
+        yield return new ToolDefinition
+        {
+            Name = "game",
+            Description =
+                "Play games with real keyboard/mouse (the game window is brought to the front). " +
+                "autoplay = play a live top-down arena game (diep.io, arras.io and similar) by itself for `minutes`: it sees the " +
+                "screen many times a second, aims at the nearest target, shoots, dodges and keeps distance, upgrades, respawns. " +
+                "Use it whenever the user asks you to play a fast game like that; you can't react fast enough by hand. " +
+                "hold = hold keys (e.g. \"w\", \"w+d\", \"space\") for `seconds`, optionally aiming (box or x,y) and holding fire " +
+                "(for platformers/driving/any game: several hold calls in a row make real moves). aim = move the mouse to box/x,y " +
+                "and click (`clicks`) or hold fire for `seconds`. stop = stop autoplay. For turn-based games (chess, cards) use " +
+                "mission + look + board + mouse instead; for chess, chess_move gives you a strong move.",
+            Parameters = Schema.Object()
+                .Str("action", "autoplay|hold|aim|stop|status", required: true, enumValues: new[] { "autoplay", "hold", "aim", "stop", "status" })
+                .Str("keys", "For hold: keys held together, e.g. w | w+d | space | left").Num("seconds", "How long (0.1-10).", min: 0.1, max: 10)
+                .Str("box", "Aim target [ymin, xmin, ymax, xmax] 0-1000 in your latest look.").Num("x", XY, min: 0, max: 1000).Num("y", XY, min: 0, max: 1000)
+                .Bool("fire", "Hold the left mouse button (shoot) meanwhile.").Int("clicks", "For aim: clicks (default 1).", min: 0, max: 50)
+                .Num("minutes", "For autoplay (default 5, max 60).", min: 0.2, max: 60)
+                .Str("game", "Game name if known (e.g. diep.io): enables its extras like stat upgrades.").Build(),
+            BaseRisk = RiskLevel.Low,
+            Audience = ToolAudience.Live,
+            Timeout = TimeSpan.FromSeconds(30),
+            IsEnabled = on,
+            Handler = async (a, ctx) =>
+            {
+                var input = d.Input!;
+                var action = a.Str("action");
+                if (action == "stop") return ToolResult.Success(d.Autopilot?.Stop("you asked me to stop") == true ? "Stopped." : "Nothing was running.");
+                if (action == "status")
+                    return ToolResult.Success(new JsonObject { ["running"] = d.Autopilot?.Current, ["status"] = d.Autopilot?.Status });
+                var win = d.WorkWindow(ctx.Caller.Id);
+                if (win is null) return ToolResult.Fail("No game window found: open the game first.");
+                if (!win.IsForeground) { d.Windows?.Focus(win.Handle); await Task.Delay(250, ctx.CancellationToken); }
+
+                (int x, int y)? aim = null;
+                if (a.StrOrNull("box") is { Length: > 0 } bt)
+                {
+                    if (ParseBox(bt) is not { } b) return ToolResult.Fail("box must be [ymin, xmin, ymax, xmax] in 0-1000.");
+                    aim = Map(ObservationRect(d, ctx.Caller.Id), (b.xmin + b.xmax) / 2, (b.ymin + b.ymax) / 2);
+                }
+                else if (a.ContainsKey("x") && a.ContainsKey("y")) aim = Map(ObservationRect(d, ctx.Caller.Id), a.Num("x"), a.Num("y"));
+
+                switch (action)
+                {
+                    case "autoplay":
+                    {
+                        if (d.Autopilot is null) return ToolResult.Fail("Autoplay isn't available here.");
+                        double minutes = Math.Clamp(a.Num("minutes", 5), 0.2, 60);
+                        string game = a.Str("game", "").ToLowerInvariant();
+                        var handle = win.Handle;
+                        d.Autopilot.Start("playing " + (game.Length > 0 ? game : "the game"), (ct, status) => ArenaLoopAsync(d, handle, game, minutes, status, ct));
+                        return ToolResult.Success(new JsonObject
+                        {
+                            ["status"] = $"playing now, for up to {minutes:0.#} min",
+                            ["note"] = "It runs by itself. Say one short line at most, then stay quiet; you'll hear when it ends. " +
+                                       "The user can say stop, or just grab the mouse to take over.",
+                        });
+                    }
+                    case "hold":
+                    {
+                        var keys = a.Str("keys", "").Trim().ToLowerInvariant();
+                        double secs = Math.Clamp(a.Num("seconds", 1), 0.1, 10);
+                        bool fire = a.Bool("fire");
+                        if (keys.Length == 0 && !fire && aim is null) return ToolResult.Fail("hold needs keys, fire or an aim.");
+                        var parts = keys.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                        try
+                        {
+                            if (aim is { } p0) input.MoveMouse(p0.x, p0.y);
+                            foreach (var k in parts) input.KeyDown(k);
+                            if (fire) input.MouseDown(MouseButton.Left);
+                            await Task.Delay(TimeSpan.FromSeconds(secs), ctx.CancellationToken);
+                        }
+                        finally
+                        {
+                            if (fire) input.MouseUp(MouseButton.Left);
+                            foreach (var k in parts.Reverse()) input.KeyUp(k);
+                        }
+                        return ToolResult.Success(new JsonObject { ["done"] = true, ["held"] = keys, ["seconds"] = secs, ["fired"] = fire });
+                    }
+                    default: // aim
+                    {
+                        if (aim is not { } p) return ToolResult.Fail("aim needs box or x,y from your latest look.");
+                        input.MoveMouse(p.x, p.y);
+                        if (a.Bool("fire"))
+                        {
+                            input.MouseDown(MouseButton.Left);
+                            try { await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(a.Num("seconds", 1), 0.1, 10)), ctx.CancellationToken); }
+                            finally { input.MouseUp(MouseButton.Left); }
+                        }
+                        else
+                            for (int i = 0; i < (int)a.Int("clicks", 1); i++) { input.Click(p.x, p.y, MouseButton.Left, 1); await Task.Delay(60, ctx.CancellationToken); }
+                        return ToolResult.Success(new JsonObject { ["done"] = true });
+                    }
+                }
+            },
+        };
+
+        yield return new ToolDefinition
+        {
+            Name = "autoscroll",
+            Description =
+                "Hands-free shorts/reels/TikTok: watches the video and goes to the next one when it ends (it notices the video " +
+                "starting over), like the user would. Works on the window in front (or the one you looked at last). start | stop. " +
+                "Use when the user asks to scroll shorts/reels for them. Runs by itself until stopped or `count` videos.",
+            Parameters = Schema.Object()
+                .Str("action", "start|stop", required: true, enumValues: new[] { "start", "stop" })
+                .Int("count", "How many videos (default 30).", min: 1, max: 500)
+                .Int("max_seconds", "Skip a video after this long anyway (default 90).", min: 5, max: 600)
+                .Int("min_seconds", "Watch at least this long (default 4).", min: 1, max: 120).Build(),
+            BaseRisk = RiskLevel.Low,
+            Audience = ToolAudience.Live,
+            IsEnabled = on,
+            Handler = async (a, ctx) =>
+            {
+                if (a.Str("action") == "stop") return ToolResult.Success(d.Autopilot?.Stop("you asked me to stop") == true ? "Stopped." : "Nothing was running.");
+                if (d.Autopilot is null) return ToolResult.Fail("Not available here.");
+                var win = d.WorkWindow(ctx.Caller.Id);
+                if (win is null) return ToolResult.Fail("Open the shorts first (YouTube Shorts, Reels or TikTok in the browser).");
+                if (!win.IsForeground) { d.Windows?.Focus(win.Handle); await Task.Delay(250, ctx.CancellationToken); }
+                int count = (int)a.Int("count", 30), maxS = (int)a.Int("max_seconds", 90), minS = (int)a.Int("min_seconds", 4);
+                var handle = win.Handle;
+                d.Autopilot.Start("scrolling shorts", (ct, status) => ScrollLoopAsync(d, handle, count, minS, maxS, status, ct));
+                return ToolResult.Success(new JsonObject
+                {
+                    ["status"] = "watching; I'll move to the next video when each one ends",
+                    ["note"] = "It runs by itself. One short line at most, then stay quiet.",
+                });
+            },
+        };
+
+        yield return new ToolDefinition
+        {
+            Name = "chess_move",
+            Description =
+                "A strong chess move for a position. Read the board from your look and give it as FEN (pieces from rank 8 to 1, " +
+                "side to move). Returns the move as from/to squares: then drag it with mouse(action=drag, cell=from, to_cell=to) " +
+                "after board(set). Much stronger than guessing moves yourself.",
+            Parameters = Schema.Object().Str("fen", "The position in FEN.", required: true)
+                .Str("level", "easy|normal|hard (default normal)", enumValues: new[] { "easy", "normal", "hard" }).Build(),
+            BaseRisk = RiskLevel.Safe,
+            Handler = (a, ctx) =>
+            {
+                ChessPosition pos;
+                try { pos = ChessPosition.FromFen(a.Str("fen")); }
+                catch (FormatException ex) { return Task.FromResult(ToolResult.Fail("Bad FEN: " + ex.Message + " Look at the board again and re-read it.")); }
+                var (depth, ms) = a.Str("level", "normal") switch { "easy" => (2, 300), "hard" => (5, 3000), _ => (4, 1200) };
+                var move = ChessEngine.BestMove(pos, depth, ms);
+                if (move is not { } m)
+                    return Task.FromResult(ToolResult.Success(new JsonObject { ["game_over"] = pos.InCheck(pos.WhiteToMove) ? "checkmate" : "stalemate" }));
+                var after = pos.Clone(); after.Make(m);
+                var res = new JsonObject
+                {
+                    ["move"] = m.ToString(), ["from"] = ChessPosition.Name(m.From), ["to"] = ChessPosition.Name(m.To),
+                    ["then"] = after.Outcome() switch { ChessPosition.Result.Ongoing => after.InCheck(after.WhiteToMove) ? "check" : "", var r => r.ToString() },
+                };
+                if (m.Promo != 0) res["promotion"] = "queen: after dragging, click the queen if the game asks";
+                return Task.FromResult(ToolResult.Success(res));
+            },
+        };
+    }
+
+    // ------------------------------------------------------------------ arena autoplay
+
+    private static async Task<string> ArenaLoopAsync(DesktopContext d, long window, string game, double minutes, Action<string> status, CancellationToken ct)
+    {
+        var input = d.Input!;
+        var held = new HashSet<string>();
+        bool firing = false;
+        var end = DateTimeOffset.Now + TimeSpan.FromMinutes(minutes);
+        var rnd = new Random();
+        bool diep = game.Contains("diep") || game.Contains("arras");
+        string[] upgrades = { "7", "6", "5", "4", "8", "7", "6", "5", "2", "3" };
+        int upgradeIdx = 0, kills = 0, frames = 0;
+        var lastUpgrade = DateTimeOffset.Now;
+        var strafeFlip = DateTimeOffset.Now;
+        int strafe = 1;
+        (int x, int y)? lastSet = null;
+        (int r, int g, int b)? own = null;
+        var noSelfSince = DateTimeOffset.MinValue;
+        var lastRespawn = DateTimeOffset.MinValue;
+
+        void SetKeys(IEnumerable<string> want)
+        {
+            var w = want.ToHashSet();
+            foreach (var k in held.Except(w).ToList()) { input.KeyUp(k); held.Remove(k); }
+            foreach (var k in w.Except(held).ToList()) { input.KeyDown(k); held.Add(k); }
+        }
+
+        try
+        {
+            if (diep) { input.PressKeys("e"); } // diep: E = auto-fire
+            while (!ct.IsCancellationRequested && DateTimeOffset.Now < end)
+            {
+                var win = d.Windows?.ListWindows().FirstOrDefault(w => w.Handle == window);
+                if (win is null) return "the game window closed";
+                if (!win.IsForeground) { SetKeys(Array.Empty<string>()); await Task.Delay(400, ct); if (d.Windows?.Foreground()?.Handle != window) return "you switched away from the game"; continue; }
+                // the user grabbed the mouse: they're taking over
+                var cur = input.CursorPosition();
+                if (lastSet is { } ls && Math.Abs(cur.x - ls.x) + Math.Abs(cur.y - ls.y) > 60) return "you took over the mouse";
+
+                var r = win.Bounds;
+                int w = 160, h = Math.Max(60, (int)(160.0 * r.Height / Math.Max(1, r.Width)));
+                var rgb = d.Screen!.ColorThumbnail(r, w, h);
+                frames++;
+                var self = ArenaVision.OwnColor(rgb, w, h);
+                if (self is not null) { own ??= self; noSelfSince = DateTimeOffset.MinValue; }
+                else if (noSelfSince == DateTimeOffset.MinValue) noSelfSince = DateTimeOffset.Now;
+                else if (DateTimeOffset.Now - noSelfSince > TimeSpan.FromSeconds(3) && DateTimeOffset.Now - lastRespawn > TimeSpan.FromSeconds(4))
+                {
+                    // probably died: respawn (Enter on the name screen in most .io games)
+                    SetKeys(Array.Empty<string>());
+                    if (firing) { input.MouseUp(MouseButton.Left); firing = false; }
+                    input.PressKeys("enter");
+                    lastRespawn = DateTimeOffset.Now;
+                    status("respawning");
+                }
+
+                var blobs = ArenaVision.Find(rgb, w, h, own);
+                var target = ArenaVision.PickTarget(blobs, w);
+                double cx = w / 2.0, cy = h / 2.0;
+                if (target is not null)
+                {
+                    int sx = r.X + (int)(target.X / w * r.Width), sy = r.Y + (int)(target.Y / h * r.Height);
+                    input.MoveMouse(sx, sy);
+                    lastSet = (sx, sy);
+                    if (!firing) { input.MouseDown(MouseButton.Left); firing = true; }
+                    // keep a comfortable distance, strafe around the target
+                    double dx = target.X - cx, dy = target.Y - cy, dist = Math.Max(1, target.Distance);
+                    double near = w * 0.16, far = w * 0.3;
+                    double mx = 0, my = 0;
+                    if (dist < near) { mx -= dx / dist; my -= dy / dist; }
+                    else if (dist > far) { mx += dx / dist; my += dy / dist; }
+                    if (DateTimeOffset.Now > strafeFlip) { strafe = -strafe; strafeFlip = DateTimeOffset.Now.AddSeconds(1.5 + rnd.NextDouble() * 2); }
+                    mx += -dy / dist * 0.7 * strafe; my += dx / dist * 0.7 * strafe;
+                    // something big and close (another player?): back off
+                    if (blobs.Any(b => b.Size > 120 && b.Distance < w * 0.14)) { mx -= dx / dist * 1.5; my -= dy / dist * 1.5; }
+                    var keys = new List<string>();
+                    if (my < -0.35) keys.Add("w"); if (my > 0.35) keys.Add("s");
+                    if (mx < -0.35) keys.Add("a"); if (mx > 0.35) keys.Add("d");
+                    SetKeys(keys);
+                    status($"fighting ({blobs.Count} things in view)");
+                }
+                else
+                {
+                    // nothing in view: wander to find something
+                    if (firing) { input.MouseUp(MouseButton.Left); firing = false; }
+                    if (DateTimeOffset.Now > strafeFlip) { strafe = rnd.Next(4); strafeFlip = DateTimeOffset.Now.AddSeconds(2 + rnd.NextDouble() * 2); }
+                    SetKeys(new[] { new[] { "w", "d" }, new[] { "d", "s" }, new[] { "s", "a" }, new[] { "a", "w" } }[Math.Abs(strafe) % 4]);
+                    status("looking for targets");
+                }
+                if (diep && DateTimeOffset.Now - lastUpgrade > TimeSpan.FromSeconds(2.5))
+                {
+                    input.PressKeys(upgrades[upgradeIdx++ % upgrades.Length]);
+                    lastUpgrade = DateTimeOffset.Now;
+                }
+                await Task.Delay(70, ct);
+            }
+            return ct.IsCancellationRequested ? "stopped" : $"played for {minutes:0.#} min";
+        }
+        finally
+        {
+            foreach (var k in held) try { input.KeyUp(k); } catch { }
+            if (firing) try { input.MouseUp(MouseButton.Left); } catch { }
+            _ = kills; _ = frames;
+        }
+    }
+
+    // ------------------------------------------------------------------ shorts
+
+    /// <summary>The video started over (looped): it's back at the frame it began with, after having moved in between.</summary>
+    internal static bool Looped(double diffToStart, double maxDiffSeen, double elapsedSeconds, double minSeconds) =>
+        elapsedSeconds >= minSeconds && maxDiffSeen > 10 && diffToStart < 3.5;
+
+    private static async Task<string> ScrollLoopAsync(DesktopContext d, long window, int count, int minS, int maxS, Action<string> status, CancellationToken ct)
+    {
+        var input = d.Input!;
+        byte[]? Thumb()
+        {
+            var w = d.Windows?.ListWindows().FirstOrDefault(x => x.Handle == window);
+            if (w is null) return null;
+            // only the middle of the window: that's where the video is (no comments, sidebars, progress bars)
+            var r = w.Bounds;
+            var mid = new ScreenRect(r.X + r.Width * 3 / 10, r.Y + r.Height / 6, r.Width * 4 / 10, r.Height * 2 / 3);
+            try { return d.Screen!.Thumbnail(mid, FrameDiff.ThumbW, FrameDiff.ThumbH); } catch { return null; }
+        }
+        for (int n = 1; n <= count; n++)
+        {
+            status($"watching video {n}");
+            var started = DateTimeOffset.Now;
+            await Task.Delay(1500, ct);
+            var first = Thumb();
+            if (first is null) return "the window closed";
+            double maxSeen = 0;
+            while (true)
+            {
+                await Task.Delay(400, ct);
+                var now = Thumb();
+                if (now is null) return "the window closed";
+                double diff = FrameDiff.MeanAbsDiff(first, now);
+                maxSeen = Math.Max(maxSeen, diff);
+                double secs = (DateTimeOffset.Now - started).TotalSeconds;
+                if (Looped(diff, maxSeen, secs, minS) || secs > maxS) break;
+            }
+            if (d.Windows?.Foreground()?.Handle != window) { d.Windows?.Focus(window); await Task.Delay(300, ct); }
+            if (d.Windows?.Foreground()?.Handle != window) return "the video window isn't in front anymore";
+            // next video: Down arrow (YouTube Shorts, Reels, TikTok); if that did nothing, scroll the wheel
+            var before = Thumb();
+            input.PressKeys("down");
+            await Task.Delay(1100, ct);
+            if (before is not null && Thumb() is { } after && FrameDiff.MeanAbsDiff(before, after) < 6)
+            {
+                var b = d.Windows!.ListWindows().First(x => x.Handle == window).Bounds;
+                input.Scroll(b.X + b.Width / 2, b.Y + b.Height / 2, -1, false);
+                await Task.Delay(1100, ct);
+                if (Thumb() is { } after2 && FrameDiff.MeanAbsDiff(before, after2) < 6) return "the next video didn't come (is it a shorts/reels page?)";
+            }
+        }
+        return $"watched {count} videos";
+    }
+}

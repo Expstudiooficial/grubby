@@ -23,6 +23,8 @@ public sealed class DesktopContext
     public IClipboard? Clipboard { get; init; }
     public IAgentCursor? Cursor { get; init; }
     public required DesktopLease Lease { get; init; }
+    /// <summary>Hands-free loops (game autoplay, shorts) that run without the voice model every step.</summary>
+    public Gruby.Core.Orchestration.Autopilot? Autopilot { get; set; }
     /// <summary>Time since the HUMAN last touched mouse/keyboard (Gruby's own injected input doesn't count).</summary>
     public Func<TimeSpan>? HumanIdle { get; init; }
     public TimeSpan UserIdle() => HumanIdle?.Invoke() ?? Background?.UserIdleTime() ?? TimeSpan.FromHours(1);
@@ -93,7 +95,7 @@ public sealed class DesktopContext
 /// (tool declarations are re-read by the model on every turn), compact text results, and text-first
 /// observation (UI elements / OCR) so screenshots are only needed when pixels matter.
 /// </summary>
-public static class DesktopTools
+public static partial class DesktopTools
 {
     private const string XY = "0-1000 position in your latest look (image or elements).";
 

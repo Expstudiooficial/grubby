@@ -1178,3 +1178,92 @@ public class SongOnlyWhenAskedTests
         Assert.Contains("didn't ask for a song", r.Error);
     }
 }
+
+public class GamesAndLoopsTests
+{
+    private static long Perft(Gruby.Core.Games.ChessPosition p, int depth)
+    {
+        if (depth == 0) return 1;
+        long n = 0;
+        foreach (var m in p.LegalMoves()) { var c = p.Clone(); c.Make(m); n += Perft(c, depth - 1); }
+        return n;
+    }
+
+    [Theory]
+    [InlineData(Gruby.Core.Games.ChessPosition.StartFen, 3, 8902)]
+    [InlineData("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 2, 2039)]   // castling, pins, en passant, promotions
+    [InlineData("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 3, 2812)]
+    public void Chess_rules_are_exact(string fen, int depth, long nodes) =>
+        Assert.Equal(nodes, Perft(Gruby.Core.Games.ChessPosition.FromFen(fen), depth));
+
+    [Fact]
+    public void Chess_engine_finds_mate_and_wins_material()
+    {
+        var mate = Gruby.Core.Games.ChessPosition.FromFen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"); // Rd8#
+        Assert.Equal("d1d8", Gruby.Core.Games.ChessEngine.BestMove(mate, 3, 2000)!.Value.ToString());
+        var hanging = Gruby.Core.Games.ChessPosition.FromFen("4k3/8/8/3q4/8/8/3R4/4K3 w - - 0 1"); // Rxd5
+        Assert.Equal("d2d5", Gruby.Core.Games.ChessEngine.BestMove(hanging, 3, 2000)!.Value.ToString());
+    }
+
+    [Fact]
+    public void Arena_vision_aims_at_the_nearest_thing_not_at_itself()
+    {
+        int w = 160, h = 90;
+        var rgb = new byte[w * h * 3];
+        for (int i = 0; i < w * h; i++) { rgb[i * 3] = 205; rgb[i * 3 + 1] = 205; rgb[i * 3 + 2] = 205; }  // grey arena
+        void Square(int x0, int y0, int s, byte r, byte g, byte b)
+        {
+            for (int y = y0; y < y0 + s; y++) for (int x = x0; x < x0 + s; x++) { int o = (y * w + x) * 3; rgb[o] = r; rgb[o + 1] = g; rgb[o + 2] = b; }
+        }
+        Square(77, 42, 6, 0, 178, 225);    // our blue tank in the middle
+        Square(100, 40, 4, 0, 178, 225);   // our own bullet: ignore
+        Square(110, 60, 5, 255, 232, 105); // yellow square, close
+        Square(40, 15, 6, 252, 118, 119);  // red triangle, farther
+        var own = Gruby.Core.Games.ArenaVision.OwnColor(rgb, w, h);
+        Assert.NotNull(own);
+        var blobs = Gruby.Core.Games.ArenaVision.Find(rgb, w, h, own);
+        Assert.Equal(2, blobs.Count);
+        var t = Gruby.Core.Games.ArenaVision.PickTarget(blobs, w)!;
+        Assert.InRange(t.X, 110, 115);
+        Assert.InRange(t.Y, 60, 65);
+    }
+
+    [Fact]
+    public void Shorts_move_on_when_the_video_starts_over()
+    {
+        Assert.True(Gruby.Core.Tools.BuiltIn.DesktopTools.Looped(diffToStart: 1.5, maxDiffSeen: 25, elapsedSeconds: 14, minSeconds: 4));
+        Assert.False(Gruby.Core.Tools.BuiltIn.DesktopTools.Looped(1.5, 25, 2, 4));   // too early
+        Assert.False(Gruby.Core.Tools.BuiltIn.DesktopTools.Looped(1.5, 4, 14, 4));   // never moved (paused / still image)
+        Assert.False(Gruby.Core.Tools.BuiltIn.DesktopTools.Looped(20, 25, 14, 4));   // still playing
+    }
+
+    [Theory]
+    [InlineData("zahraj šach na chess.com", "Jasné, ideme na to!", 0, true)]
+    [InlineData("poď hrať diep", "Jasné, ideme na to!", 0, true)]     // a promise to act, even if the verb wasn't caught
+    [InlineData("otvor youtube shorts a scrolluj", "Hneď to bude.", 0, true)]
+    [InlineData("zahraj šach", "Jasné!", 3, false)]                    // he did act
+    [InlineData("ako sa máš", "Mám sa dobre, a ty?", 0, false)]
+    [InlineData("prečo to nejde", "Lebo stránka nenačítala.", 0, false)]
+    [InlineData("prihlás sa do banky", "To nemôžem, heslo musíš zadať ty.", 0, false)]
+    public void Talk_without_doing_is_caught_in_slovak_too(string user, string reply, int calls, bool nudge) =>
+        Assert.Equal(nudge, Gruby.Core.Orchestration.ActionNudge.ShouldNudge(user, reply, calls));
+
+    [Fact]
+    public void Mission_backs_off_and_ends_when_he_only_talks()
+    {
+        var r = new Gruby.Core.Orchestration.MissionRunner();
+        var t0 = DateTimeOffset.Now;
+        string? ended = null;
+        r.Ended += (_, why, _) => ended = why;
+        r.Start("play chess", 30, t0);
+        var t = t0.AddSeconds(5);
+        Assert.NotNull(r.NextNudge(t, TimeSpan.FromSeconds(5), true));
+        r.ReportTurn(0, "Jasné, ideme na to!", t.AddSeconds(1));
+        Assert.Null(r.NextNudge(t.AddSeconds(3), TimeSpan.FromSeconds(5), true));         // waits longer after a talk-only answer
+        var n2 = r.NextNudge(t.AddSeconds(6), TimeSpan.FromSeconds(5), true);
+        Assert.Contains("TALKING", n2);
+        for (int i = 0; i < 3 && ended is null; i++) r.ReportTurn(0, "Jasné, ideme na to!", t.AddSeconds(7 + i));
+        Assert.NotNull(ended);                                                             // stuck → ended, no endless repeats
+        Assert.True(Gruby.Core.Orchestration.MissionRunner.Similar("Jasné, ideme na to!", "jasné ideme na to"));
+    }
+}

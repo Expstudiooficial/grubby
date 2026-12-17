@@ -172,6 +172,8 @@ public sealed class GrubyHost : IAsyncDisposable
         Brain.SidePlayer = platform.SoundPlayer;
         Tools.IsAllowed = name => !Settings.Current.DisabledTools.Contains(name);
         Tools.Register(Brain.Missions.CreateTool());
+        Desktop.Autopilot = Brain.Autopilot;
+        Tools.RegisterAll(DesktopTools.CreateGames(Desktop));
         Tools.RegisterAll(FunTools.Create(new FunTools.Deps
         {
             Speaker = platform.Speaker, Player = platform.SoundPlayer, Voice = platform.SingingVoice, Settings = () => Settings.Current,
