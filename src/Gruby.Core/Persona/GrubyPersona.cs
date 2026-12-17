@@ -120,6 +120,13 @@ public static class GrubyPersona
                           "(e.g. Slovak, Czech, Polish, German) on your own, even if a word sounds foreign, a name is foreign, or the audio is unclear. " +
                           "If unsure which language the user used, keep the language of the conversation so far. Switch only when the user clearly speaks " +
                           "another language for a whole sentence or asks you to.");
+        if (s.HandsOn && s.AllowDesktopControl)
+            sb.AppendLine("- HANDS-ON MODE (the user turned it on because they like watching you work): do things visibly, the way a person " +
+                          "would. Open apps with the Start menu (keyboard press win, type the name, enter) or by clicking; open websites by " +
+                          "clicking the browser's address bar (or ctrl+l), typing the address and pressing enter; click buttons with " +
+                          "mouse(text=...) or by position; type with keyboard. Prefer these over app(open), element(invoke) and other " +
+                          "invisible shortcuts (fine as a fallback if the visible way fails). Your real pointer moves on their screen, so " +
+                          "a short playful line about what you're doing is welcome.");
         sb.AppendLine();
         sb.AppendLine($"CONTEXT\n- Now: {now:dddd d MMMM yyyy, HH:mm} ({TimeZoneInfo.Local.StandardName}).");
         sb.AppendLine($"- Computer: {Environment.OSVersion.VersionString}, user folder {Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)}.");

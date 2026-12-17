@@ -30,6 +30,9 @@ public sealed class GrubySettings
     public string SmartModel { get; set; } = "auto";
     /// <summary>Let Gruby hand hard questions to the smarter model (one extra request each time).</summary>
     public bool ThinkHard { get; set; } = true;
+    /// <summary>Hands-on mode: Gruby visibly uses the real mouse and keyboard like a person (glides, clicks, types),
+    /// instead of background/accessibility shortcuts. Slower, but you can watch him work.</summary>
+    public bool HandsOn { get; set; }
 
     // --- Voice & personality bounds --------------------------------------------------------
     public string Voice { get; set; } = "Puck";

@@ -169,12 +169,23 @@ public static class DesktopTools
                 if (win is not null && DesktopContext.IsBlocked(win, d.Settings())) return ToolResult.Fail("That app is excluded from automation by the user.");
                 ScreenRect r = default;
                 bool known = d.LastElements.TryGetValue(ctx.Caller.Id, out var els) && els.TryGetValue(id, out r);
+                bool setValue = a.Str("action", "invoke") == "set_value";
+                if (d.Settings().HandsOn && known && !r.IsEmpty && d.Input is not null)
+                {
+                    // Hands-on mode: do it the way a person would, with the real pointer and keys.
+                    int hx = r.X + r.Width / 2, hy = r.Y + r.Height / 2;
+                    var ct = ctx.CancellationToken;
+                    return await RealInputAsync(d, ctx, win, () =>
+                    {
+                        HandsOnInput.GlideAndClick(d.Input!, hx, hy, MouseButton.Left, 1, ct);
+                        if (setValue) { d.Input!.PressKeys("ctrl+a"); HandsOnInput.Type(d.Input!, a.Str("value"), ct); }
+                    }, null, setValue ? "filled (hands-on)" : "clicked (hands-on)", restoreFocus: false);
+                }
                 if (known && d.Cursor is not null && d.Settings().GhostCursor)
                 {
                     await d.Cursor.MoveToAsync(r.X + r.Width / 2, r.Y + r.Height / 2, ctx.CancellationToken);
                     d.Cursor.Pulse("click");
                 }
-                bool setValue = a.Str("action", "invoke") == "set_value";
                 // Accessibility works on windows behind the user's too, and never touches the real mouse/keyboard.
                 var (ok, msg) = await Task.Run(() => setValue ? d.Uia!.SetValue(id, a.Str("value")) : d.Uia!.Invoke(id), ctx.CancellationToken);
                 if (ok)
@@ -459,7 +470,8 @@ public static class DesktopTools
                 snapped = string.IsNullOrWhiteSpace(h.name) ? "nearest button" : h.name;
             }
         }
-        bool ghost = s.GhostCursor && d.Cursor is not null;
+        bool handsOn = s.HandsOn;
+        bool ghost = s.GhostCursor && d.Cursor is not null && !handsOn; // in hands-on mode the real pointer is the show
         if (ghost)
         {
             d.Cursor!.Say(action switch { "scroll" => "Scrolling", "drag" => "Dragging", _ => null });
@@ -470,7 +482,7 @@ public static class DesktopTools
         if (amount == 0) amount = 3;
 
         // ---- 1) background: accessibility, then posted window messages. The user's pointer never moves.
-        if (s.BackgroundControl && hold is null && win is not null && action is "click" or "double_click" or "right_click" or "middle_click" or "scroll")
+        if (s.BackgroundControl && !handsOn && hold is null && win is not null && action is "click" or "double_click" or "right_click" or "middle_click" or "scroll")
         {
             var before = Thumb(d, win);
             var how = await Task.Run(() => TryBackgroundMouse(d, win, action, px, py, amount, a.Bool("horizontal")), ctx.CancellationToken);
@@ -492,10 +504,13 @@ public static class DesktopTools
             }
         }
 
-        // ---- 2) real mouse, slipped in while the user pauses; their pointer is put straight back.
+        // ---- 2) real mouse, slipped in while the user pauses; their pointer is put straight back
+        //         (hands-on mode: glide there visibly and leave it, like a person would).
+        var mct = ctx.CancellationToken;
         return await RealInputAsync(d, ctx, win, () =>
         {
             var userPos = input.CursorPosition();
+            if (handsOn && action is not ("scroll" or "drag")) HandsOnInput.Glide(input, px, py, mct);
             if (hold is not null) input.KeyDown(hold);
             try
             {
@@ -513,9 +528,10 @@ public static class DesktopTools
                 }
             }
             finally { if (hold is not null) input.KeyUp(hold); }
-            if (action is not ("move" or "down") && userPos != (px, py)) input.MoveMouse(userPos.x, userPos.y);
+            if (!handsOn && action is not ("move" or "down") && userPos != (px, py)) input.MoveMouse(userPos.x, userPos.y);
             if (ghost) d.Cursor!.Pulse(action);
-        }, snapped is null ? note : $"{note} Snapped to: {snapped}.".Trim(), "real mouse", restoreFocus: action is not ("move" or "down"));
+        }, snapped is null ? note : $"{note} Snapped to: {snapped}.".Trim(), handsOn ? "real mouse (hands-on)" : "real mouse",
+           restoreFocus: !handsOn && action is not ("move" or "down"));
     }
 
     /// <summary>Returns "accessibility" / "background" when the action was delivered without the real mouse, else null.</summary>
@@ -568,7 +584,9 @@ public static class DesktopTools
         if (action != "list_shortcuts" && win is not null && DesktopContext.IsBlocked(win, s))
             return ToolResult.Fail($"That app ({win.ProcessName}) is excluded from automation by the user.");
         // Typing into a window that isn't in front goes straight into that window; the user keeps typing wherever they are.
-        bool background = s.BackgroundControl && win is not null && !win.IsForeground && d.Background is not null;
+        bool background = s.BackgroundControl && !s.HandsOn && win is not null && !win.IsForeground && d.Background is not null;
+        bool handsOn = s.HandsOn;
+        var kct = ctx.CancellationToken;
         switch (action)
         {
             case "list_shortcuts":
@@ -595,7 +613,7 @@ public static class DesktopTools
                 if (background && SingleKeys.Contains(keys.Trim()))
                     return await BackgroundKeysAsync(d, ctx, win!, () => Enumerable.Range(0, repeat).All(_ => d.Background!.PressKey(win!.Handle, keys.Trim())), $"{sc.Value.what} ({keys})",
                         () => input.PressKeys(keys, repeat));
-                return await RealInputAsync(d, ctx, win, () => input.PressKeys(keys, repeat), null, $"{sc.Value.what} ({keys})");
+                return await RealInputAsync(d, ctx, win, () => input.PressKeys(keys, repeat), null, $"{sc.Value.what} ({keys})", restoreFocus: !handsOn);
             }
             case "press":
             {
@@ -605,7 +623,7 @@ public static class DesktopTools
                 if (background && SingleKeys.Contains(keys.Trim()))
                     return await BackgroundKeysAsync(d, ctx, win!, () => Enumerable.Range(0, repeat).All(_ => d.Background!.PressKey(win!.Handle, keys.Trim())), keys,
                         () => input.PressKeys(keys, repeat));
-                return await RealInputAsync(d, ctx, win, () => input.PressKeys(keys, repeat), null, keys);
+                return await RealInputAsync(d, ctx, win, () => input.PressKeys(keys, repeat), null, keys, restoreFocus: !handsOn);
             }
             case "hold":
                 return await RealInputAsync(d, ctx, win, () => input.KeyDown(a.Str("keys")), restoreFocus: false);
@@ -619,13 +637,15 @@ public static class DesktopTools
                 d.Cursor?.Say("Typing…");
                 void Real()
                 {
-                    if (text.Length > 200) input.PasteText(text); else if (text.Length > 0) input.TypeText(text);
+                    if (text.Length > (handsOn ? 400 : 200)) input.PasteText(text);
+                    else if (handsOn) HandsOnInput.Type(input, text, kct); // key by key, at a human-ish pace
+                    else if (text.Length > 0) input.TypeText(text);
                     if (enter) input.PressKeys("enter");
                 }
                 if (background)
                     return await BackgroundKeysAsync(d, ctx, win!, () => (text.Length == 0 || d.Background!.TypeText(win!.Handle, text)) &&
                                                                         (!enter || d.Background!.PressKey(win!.Handle, "enter")), "typed", Real);
-                return await RealInputAsync(d, ctx, win, Real, null, "typed");
+                return await RealInputAsync(d, ctx, win, Real, null, "typed", restoreFocus: !handsOn);
             }
         }
     }
@@ -849,3 +869,59 @@ public static class DesktopTools
             ?? all.FirstOrDefault(w => w.ProcessName.Contains(t, StringComparison.OrdinalIgnoreCase));
     }
 }
+
+/// <summary>Visible, human-paced input for hands-on mode: the real pointer glides to its target, keys are typed one by one.</summary>
+public static class HandsOnInput
+{
+    /// <summary>Points along an eased, slightly curved path from a to b (excluding a, including b).</summary>
+    public static IReadOnlyList<(int x, int y)> Path((int x, int y) a, (int x, int y) b, int steps)
+    {
+        var list = new List<(int, int)>(steps);
+        double dx = b.x - a.x, dy = b.y - a.y, len = Math.Sqrt(dx * dx + dy * dy);
+        double bow = Math.Min(60, len * 0.08); // a gentle arc, like a hand moving a mouse
+        for (int i = 1; i <= steps; i++)
+        {
+            double t = (double)i / steps;
+            double e = t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2; // ease in-out
+            double arc = Math.Sin(Math.PI * e) * bow;
+            double nx = len == 0 ? 0 : -dy / len, ny = len == 0 ? 0 : dx / len;
+            list.Add(((int)Math.Round(a.x + dx * e + nx * arc), (int)Math.Round(a.y + dy * e + ny * arc)));
+        }
+        list[^1] = b;
+        return list;
+    }
+
+    public static void Glide(IInputController input, int x, int y, CancellationToken ct)
+    {
+        var from = input.CursorPosition();
+        double dist = Math.Sqrt(Math.Pow(x - from.x, 2) + Math.Pow(y - from.y, 2));
+        if (dist < 3) return;
+        int ms = (int)Math.Clamp(180 + dist * 0.35, 220, 650);
+        int steps = Math.Max(8, ms / 12);
+        foreach (var (px, py) in Path(from, (x, y), steps))
+        {
+            if (ct.IsCancellationRequested) return;
+            input.MoveMouse(px, py);
+            Thread.Sleep(ms / steps);
+        }
+        Thread.Sleep(70); // a beat before the click, so it's visible
+    }
+
+    public static void GlideAndClick(IInputController input, int x, int y, MouseButton button, int clicks, CancellationToken ct)
+    {
+        Glide(input, x, y, ct);
+        if (!ct.IsCancellationRequested) input.Click(x, y, button, clicks);
+    }
+
+    public static void Type(IInputController input, string text, CancellationToken ct)
+    {
+        var rnd = new Random();
+        foreach (var ch in text)
+        {
+            if (ct.IsCancellationRequested) return;
+            if (ch == '\n') input.PressKeys("enter"); else if (ch != '\r') input.TypeText(ch.ToString());
+            Thread.Sleep(ch == ' ' ? rnd.Next(30, 70) : rnd.Next(18, 45));
+        }
+    }
+}
+

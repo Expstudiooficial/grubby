@@ -29,6 +29,8 @@ To open the dashboard later (chat, automations, memory, usage, activity log and 
 
 Want Gruby ready whenever your PC is? Turn on **Settings → Startup → Start Gruby automatically when Windows starts**. It starts quietly in the tray, listening for "Hey Gruby".
 
+Want to **watch Gruby work**? Turn on **Settings → Permissions & privacy → Hands-on mode**. He then uses the real mouse and keyboard like a person: the pointer glides over and clicks, he types key by key, and he opens apps and websites by hand. It's slower but much more fun to watch. Off by default.
+
 Don't want Gruby working in the background? Turn off **Settings → Permissions & privacy → Work in the background**. It will then bring the app forward for each action and give your window back afterwards.
 
 ## Privacy & safety

@@ -635,6 +635,7 @@ public partial class DashboardWindow : Window
         Check(p, "Show Gruby's ghost cursor when he moves/clicks (your own pointer is handed right back)", e.GhostCursor, v => e.GhostCursor = v);
         Check(p, "Let Gruby control mouse & keyboard", e.AllowDesktopControl, v => e.AllowDesktopControl = v);
         Check(p, "Work in the background: Gruby clicks, scrolls and types into apps without taking over my mouse (I keep using my PC)", e.BackgroundControl, v => e.BackgroundControl = v);
+        Check(p, "Hands-on mode: Gruby visibly uses the real mouse and keyboard like a person (glides, clicks, types, opens things by hand). Slower, but way cooler to watch", e.HandsOn, v => e.HandsOn = v);
         Check(p, "Allow terminal commands", e.AllowTerminal, v => e.AllowTerminal = v);
         Check(p, "Allow fetching web pages", e.AllowNetworkFetch, v => e.AllowNetworkFetch = v);
         Text(p, "Never show these apps (process names, comma separated)", string.Join(", ", e.ExcludedProcesses),

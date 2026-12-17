@@ -379,3 +379,25 @@ public class ThinkToolTests
         Assert.True(ThinkTool.BuildRequest("q", new string('x', 100_000), null).ToJsonString().Length < 20_000);
     }
 }
+
+public class HandsOnTests
+{
+    [Fact]
+    public void Glide_path_ends_on_target_and_moves_forward()
+    {
+        var path = HandsOnInput.Path((100, 100), (900, 500), 30);
+        Assert.Equal(30, path.Count);
+        Assert.Equal((900, 500), path[^1]);
+        for (int i = 1; i < path.Count; i++) Assert.True(path[i].x >= path[i - 1].x - 2, "no going backwards");
+        Assert.All(path, p => Assert.InRange(p.x, 40, 960));
+    }
+
+    [Fact]
+    public void Hands_on_mode_changes_the_instructions_only_when_on()
+    {
+        var s = new Gruby.Core.Config.GrubySettings { AllowDesktopControl = true };
+        Assert.DoesNotContain("HANDS-ON", Gruby.Core.Persona.GrubyPersona.BuildSystemInstruction(s, "", null, DateTimeOffset.Now));
+        s.HandsOn = true;
+        Assert.Contains("HANDS-ON", Gruby.Core.Persona.GrubyPersona.BuildSystemInstruction(s, "", null, DateTimeOffset.Now));
+    }
+}
