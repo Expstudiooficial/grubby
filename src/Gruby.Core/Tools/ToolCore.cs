@@ -383,6 +383,8 @@ public static class Args
         if (a[k] is not JsonValue v) return def;
         if (v.TryGetValue<double>(out var d)) return d;
         if (v.TryGetValue<long>(out var l)) return l;
+        if (v.TryGetValue<int>(out var i)) return i;
+        if (v.TryGetValue<string>(out var str) && double.TryParse(str, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var p)) return p;
         return def;
     }
     public static bool Bool(this JsonObject a, string k, bool def = false) =>

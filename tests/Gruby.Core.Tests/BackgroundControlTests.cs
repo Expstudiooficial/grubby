@@ -34,7 +34,8 @@ public class BackgroundControlTests
         public void Click(int x, int y, MouseButton button, int clicks) => Calls.Add("click");
         public void MouseDown(MouseButton button) => Calls.Add("down");
         public void MouseUp(MouseButton button) => Calls.Add("up");
-        public void Drag(int fromX, int fromY, int toX, int toY, MouseButton button, int durationMs) => Calls.Add("drag");
+        public (int fx, int fy, int tx, int ty) LastDrag;
+        public void Drag(int fromX, int fromY, int toX, int toY, MouseButton button, int durationMs) { Calls.Add("drag"); LastDrag = (fromX, fromY, toX, toY); }
         public void Scroll(int x, int y, int deltaClicks, bool horizontal) => Calls.Add("scroll");
         public void TypeText(string text) => Calls.Add("type:" + text);
         public void PressKeys(string combo, int repeat = 1) => Calls.Add("keys:" + combo);
@@ -119,6 +120,53 @@ public class BackgroundControlTests
         Assert.Equal("real input", r.Data?["how"]?.GetValue<string>());
         Assert.Empty(bg.Calls);
         Assert.Equal(2, win.Focuses); // Notepad forward, then the user's window back
+    }
+
+    [Fact]
+    public async Task Chess_move_by_square_drags_from_e2_up_to_e4()
+    {
+        var (d, _, input, bg, _) = Setup();
+        bg.Idle = TimeSpan.FromSeconds(5);
+        LookedAt(d, Notepad);
+        var tools = DesktopTools.Create(d).ToList();
+        var board = tools.Single(t => t.Name == "board");
+        var mouse = tools.Single(t => t.Name == "mouse");
+        var set = await board.Handler(new JsonObject { ["action"] = "set", ["x1"] = 0, ["y1"] = 0, ["x2"] = 1000, ["y2"] = 1000 }, Ctx());
+        Assert.True(set.Ok, set.Error);
+
+        var r = await mouse.Handler(new JsonObject { ["action"] = "drag", ["cell"] = "e2", ["to_cell"] = "e4" }, Ctx());
+        Assert.True(r.Ok, r.Error);
+        Assert.Contains("drag", input.Calls);
+        var (fx, fy, tx, ty) = input.LastDrag;
+        Assert.Equal(fx, tx);           // same file
+        Assert.True(ty < fy);           // e4 is above e2 for white
+        Assert.InRange(fx, 100, 700);   // inside the board
+
+        var bad = await mouse.Handler(new JsonObject { ["action"] = "drag", ["cell"] = "e2", ["to_cell"] = "z9" }, Ctx());
+        Assert.False(bad.Ok);
+    }
+
+    [Fact]
+    public async Task Pick_place_clicks_the_piece_then_the_square()
+    {
+        var (d, _, _, bg, _) = Setup();
+        LookedAt(d, Notepad);
+        var tools = DesktopTools.Create(d).ToList();
+        await tools.Single(t => t.Name == "board").Handler(new JsonObject { ["action"] = "set", ["x1"] = 0, ["y1"] = 0, ["x2"] = 1000, ["y2"] = 1000 }, Ctx());
+        var r = await tools.Single(t => t.Name == "mouse").Handler(new JsonObject { ["action"] = "pick_place", ["cell"] = "g1", ["to_cell"] = "f3" }, Ctx());
+        Assert.True(r.Ok, r.Error);
+        Assert.Equal(new[] { "click:42", "click:42" }, bg.Calls); // both clicks went to the game window in the background
+    }
+
+    [Fact]
+    public async Task Clicking_x_y_without_a_look_is_refused()
+    {
+        var (d, _, input, bg, _) = Setup();
+        var mouse = DesktopTools.Create(d).Single(t => t.Name == "mouse");
+        var r = await mouse.Handler(new JsonObject { ["x"] = 500, ["y"] = 500 }, Ctx());
+        Assert.False(r.Ok);
+        Assert.Empty(input.Calls);
+        Assert.Empty(bg.Calls);
     }
 
     private sealed class FakeUia(bool? present) : IUiAutomation

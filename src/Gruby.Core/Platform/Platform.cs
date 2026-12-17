@@ -48,6 +48,8 @@ public interface IBackgroundInput
 {
     bool Click(long window, int x, int y, MouseButton button, int count);
     bool Scroll(long window, int x, int y, int notches, bool horizontal);
+    /// <summary>Press, hold and move to (toX,toY), then release, all as messages to the window (screen coordinates).</summary>
+    bool Drag(long window, int fromX, int fromY, int toX, int toY, int durationMs) => false;
     /// <summary>Type into the focused control of <paramref name="window"/> (its own keyboard focus, not the user's).</summary>
     bool TypeText(long window, string text);
     /// <summary>Single named key (enter, tab, esc, backspace, delete, arrows, home/end, pageup/pagedown, space, f1-f12). No chords.</summary>

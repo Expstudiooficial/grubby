@@ -40,6 +40,27 @@ public sealed class BackgroundInput : IBackgroundInput
         return ok;
     }
 
+    public bool Drag(long window, int fromX, int fromY, int toX, int toY, int durationMs)
+    {
+        var (target, cx, cy) = ChildAt(new IntPtr(window), fromX, fromY);
+        if (target == IntPtr.Zero) return false;
+        var end = new POINT { X = toX, Y = toY };
+        ScreenToClient(target, ref end);
+        bool ok = PostMessage(target, WM_MOUSEMOVE, IntPtr.Zero, MakeLParam(cx, cy));
+        ok &= PostMessage(target, WM_LBUTTONDOWN, new IntPtr(MK_LBUTTON), MakeLParam(cx, cy));
+        Thread.Sleep(60);
+        int steps = Math.Clamp(durationMs / 20, 8, 50);
+        for (int i = 1; i <= steps && ok; i++)
+        {
+            double t = (double)i / steps, e = t < 0.5 ? 2 * t * t : 1 - Math.Pow(-2 * t + 2, 2) / 2;
+            ok &= PostMessage(target, WM_MOUSEMOVE, new IntPtr(MK_LBUTTON), MakeLParam(cx + (int)((end.X - cx) * e), cy + (int)((end.Y - cy) * e)));
+            Thread.Sleep(Math.Max(5, durationMs / steps));
+        }
+        Thread.Sleep(60);
+        ok &= PostMessage(target, WM_LBUTTONUP, IntPtr.Zero, MakeLParam(end.X, end.Y));
+        return ok;
+    }
+
     public bool Scroll(long window, int x, int y, int notches, bool horizontal)
     {
         var (target, _, _) = ChildAt(new IntPtr(window), x, y);

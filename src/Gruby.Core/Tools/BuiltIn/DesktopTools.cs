@@ -37,6 +37,9 @@ public sealed class DesktopContext
     internal readonly ConcurrentDictionary<string, Observation> LastObservation = new();
     /// <summary>Element id → screen bounds from the caller's latest look(mode=elements).</summary>
     internal readonly ConcurrentDictionary<string, Dictionary<int, ScreenRect>> LastElements = new();
+    /// <summary>A board/grid on screen (chess, checkers, minesweeper…) so moves can target cells like "e4".</summary>
+    internal sealed record Board(ScreenRect Rect, int Cols, int Rows, bool Flipped, long Window, ScreenRect WindowBoundsAtSet);
+    internal readonly ConcurrentDictionary<string, Board> Boards = new();
 
     /// <summary>
     /// The window this caller is working in: the one from its latest look (if recent and still open), else the active window.
@@ -121,21 +124,45 @@ public static class DesktopTools
             Description =
                 "Mouse (works in the background: the user keeps their own pointer). action: click (default)|double_click|right_click|middle_click|" +
                 "move|drag|scroll|down|up. Target with text (the visible label, e.g. text='Sign in': most precise, finds the real control) " +
-                "or element_id or x,y (" + XY + "). Without a target: scroll = the window you're working in. " +
-                "scroll amount = wheel notches (+down, -up; 3 ≈ a bit, 10 ≈ a page).",
+                "or element_id or cell (a board square like e4, after board(set)) or x,y (" + XY + "). Without a target: scroll = the window you're working in. " +
+                "scroll amount = wheel notches (+down, -up; 3 ≈ a bit, 10 ≈ a page). drag = press, hold and move to the destination " +
+                "(to_cell / to_text / to_x,to_y), e.g. a chess piece, slider or file. pick_place = click the source, then click the " +
+                "destination (games where you select a piece then its square).",
             Parameters = Schema.Object()
-                .Str("action", "click|double_click|right_click|middle_click|move|drag|scroll|down|up",
-                    enumValues: new[] { "click", "double_click", "right_click", "middle_click", "move", "drag", "scroll", "down", "up" })
+                .Str("action", "click|double_click|right_click|middle_click|move|drag|pick_place|scroll|down|up",
+                    enumValues: new[] { "click", "double_click", "right_click", "middle_click", "move", "drag", "pick_place", "scroll", "down", "up" })
+                .Str("cell", "Board square, e.g. e2 (chess) or 3,5 (row,col), after board(set).").Str("to_cell", "Destination square for drag/pick_place.")
+                .Str("to_text", "Destination by visible label (drag/pick_place).")
                 .Str("text", "Visible label of the thing to click (button/link/menu/tab text).").Int("nth", "Which match if several (1 = first).", min: 1, max: 20)
                 .Int("element_id", "From look(mode=elements).")
                 .Num("x", "0-1000", min: 0, max: 1000).Num("y", "0-1000", min: 0, max: 1000)
-                .Num("to_x", "Drag end", min: 0, max: 1000).Num("to_y", "Drag end", min: 0, max: 1000)
+                .Num("to_x", "Drag/pick_place end", min: 0, max: 1000).Num("to_y", "Drag/pick_place end", min: 0, max: 1000)
                 .Int("amount", "Scroll notches.", min: -100, max: 100).Bool("horizontal", "Scroll sideways.")
                 .Str("hold", "Keys held during the action, e.g. ctrl or shift.").Build(),
             BaseRisk = RiskLevel.Low,
             Timeout = TimeSpan.FromSeconds(30),
             IsEnabled = desktopOn,
-            Handler = async (a, ctx) => Verdict(a.Str("action", "click"), await Mouse(d, a, ctx)),
+            Handler = async (a, ctx) => a.Str("action", "click") == "pick_place"
+                ? Verdict("click", await PickPlaceAsync(d, a, ctx))
+                : Verdict(a.Str("action", "click"), await Mouse(d, a, ctx)),
+        };
+
+        // ================================================================== board
+        yield return new ToolDefinition
+        {
+            Name = "board",
+            Description = "Board games and grids (chess, checkers, tic-tac-toe, minesweeper…): set once from a look, then click/drag by square " +
+                          "with mouse(cell=e2, to_cell=e4). action: set (x1,y1 = top-left corner of the board's playing area, x2,y2 = " +
+                          "bottom-right, in your latest look; cols/rows default 8; flipped=true when you play black and rank 1 is at the " +
+                          "top) | where (cell → its position in your latest look, to double-check) | clear.",
+            Parameters = Schema.Object()
+                .Str("action", "set|where|clear", required: true, enumValues: new[] { "set", "where", "clear" })
+                .Num("x1", "0-1000", min: 0, max: 1000).Num("y1", "0-1000", min: 0, max: 1000)
+                .Num("x2", "0-1000", min: 0, max: 1000).Num("y2", "0-1000", min: 0, max: 1000)
+                .Int("cols", "Columns (8 for chess).", min: 2, max: 40).Int("rows", "Rows (8 for chess).", min: 2, max: 40)
+                .Bool("flipped", "Board seen from black's side.").Str("cell", "For where.").Build(),
+            IsEnabled = screenOn,
+            Handler = (a, ctx) => Task.FromResult(BoardTool(d, a, ctx)),
         };
 
         // ================================================================== keyboard
@@ -458,6 +485,12 @@ public static class DesktopTools
             if (hit is { } h) { target = (h.x, h.y); snappedByText = string.IsNullOrWhiteSpace(h.name) ? label : h.name; elementId = -1; }
         }
         if (target is not null) { }
+        else if (a.StrOrNull("cell") is { Length: > 0 } cell)
+        {
+            var (pt, err) = CellPoint(d, ctx.Caller.Id, cell);
+            if (pt is null) return ToolResult.Fail(err!);
+            target = pt; snappedByText = "square " + cell; elementId = -1;
+        }
         else if (a.ContainsKey("element_id"))
         {
             if (!d.LastElements.TryGetValue(ctx.Caller.Id, out var els) || !els.TryGetValue((int)a.Int("element_id"), out var r))
@@ -484,8 +517,20 @@ public static class DesktopTools
         (int x, int y)? dragTo = null;
         if (action == "drag")
         {
-            if (!a.ContainsKey("to_x") || !a.ContainsKey("to_y")) return ToolResult.Fail("drag needs to_x,to_y.");
-            dragTo = Map(ObservationRect(d, ctx.Caller.Id), a.Num("to_x"), a.Num("to_y"));
+            if (a.StrOrNull("to_cell") is { Length: > 0 } toCell)
+            {
+                var (pt, err) = CellPoint(d, ctx.Caller.Id, toCell);
+                if (pt is null) return ToolResult.Fail(err!);
+                dragTo = pt;
+            }
+            else if (a.StrOrNull("to_text") is { Length: > 0 } toLabel && d.Uia is not null)
+            {
+                var hit = await Task.Run(() => d.Uia.FindByText(win?.Handle ?? 0, toLabel), ctx.CancellationToken);
+                if (hit is null) return ToolResult.Fail($"No '{toLabel}' found to drag to. Look, then use to_x,to_y.");
+                dragTo = (hit.Value.x, hit.Value.y);
+            }
+            else if (a.ContainsKey("to_x") && a.ContainsKey("to_y")) dragTo = Map(ObservationRect(d, ctx.Caller.Id), a.Num("to_x"), a.Num("to_y"));
+            else return ToolResult.Fail("drag needs a destination: to_cell, to_text or to_x,to_y.");
         }
 
         var (px, py) = target!.Value;
@@ -515,6 +560,27 @@ public static class DesktopTools
         var hold = a.StrOrNull("hold");
         int amount = (int)a.Int("amount", 3);
         if (amount == 0) amount = 3;
+
+        // ---- drag: Gruby's cursor visibly carries it to the destination; try it in the background first.
+        if (action == "drag" && dragTo is { } dest)
+        {
+            Task carry = Task.CompletedTask;
+            if (ghost) { d.Cursor!.Pulse("click"); carry = d.Cursor.MoveToAsync(dest.x, dest.y, ctx.CancellationToken); }
+            if (s.BackgroundControl && hold is null && win is not null && d.Background is not null)
+            {
+                var before = Thumb(d, win);
+                bool posted = await Task.Run(() => d.Background.Drag(win.Handle, px, py, dest.x, dest.y, handsOn ? 900 : 450), ctx.CancellationToken);
+                await Task.Delay(350, ctx.CancellationToken);
+                bool? moved = before is null ? null : FrameDiff.Changed(before, Thumb(d, win)!);
+                if (posted && moved == true)
+                {
+                    await carry;
+                    if (ghost) d.Cursor!.Pulse("click");
+                    return ToolResult.Success(new JsonObject { ["done"] = true, ["how"] = "background", ["changed"] = true, ["dragged"] = $"{snapped ?? "start"} → destination" });
+                }
+            }
+            await carry;
+        }
 
         // ---- 1) background: accessibility, then posted window messages. The user's pointer never moves.
         if (s.BackgroundControl && hold is null && win is not null && action is "click" or "double_click" or "right_click" or "middle_click" or "scroll")
@@ -556,7 +622,7 @@ public static class DesktopTools
                     case "move": input.MoveMouse(px, py); break;
                     case "down": input.MoveMouse(px, py); input.MouseDown(MouseButton.Left); break;
                     case "up": input.MoveMouse(px, py); input.MouseUp(MouseButton.Left); break;
-                    case "drag": input.Drag(px, py, dragTo!.Value.x, dragTo.Value.y, MouseButton.Left, 450); break;
+                    case "drag": input.Drag(px, py, dragTo!.Value.x, dragTo.Value.y, MouseButton.Left, handsOn ? 900 : 450); break;
                     case "scroll": input.Scroll(px, py, amount, a.Bool("horizontal")); break;
                     default: input.Click(px, py, MouseButton.Left, 1); break;
                 }
@@ -838,6 +904,78 @@ public static class DesktopTools
         }
     }
 
+    /// <summary>Select-then-place: click the source, then the destination (e.g. a chess piece, then its square).</summary>
+    private static async Task<ToolResult> PickPlaceAsync(DesktopContext d, JsonObject a, ToolContext ctx)
+    {
+        var src = new JsonObject { ["action"] = "click" };
+        foreach (var k in new[] { "text", "nth", "element_id", "cell", "x", "y" }) if (a[k] is { } v) src[k] = v.DeepClone();
+        var dst = new JsonObject { ["action"] = "click" };
+        if (a["to_cell"] is { } tc) dst["cell"] = tc.DeepClone();
+        else if (a["to_text"] is { } tt) dst["text"] = tt.DeepClone();
+        else if (a["to_x"] is { } tx && a["to_y"] is { } ty) { dst["x"] = tx.DeepClone(); dst["y"] = ty.DeepClone(); }
+        else return ToolResult.Fail("pick_place needs a destination: to_cell, to_text or to_x,to_y.");
+        var first = await Mouse(d, src, ctx);
+        if (!first.Ok) return ToolResult.Fail("Couldn't select the source: " + first.Error, first.Data);
+        await Task.Delay(d.Settings().HandsOn ? 450 : 220, ctx.CancellationToken);
+        var second = await Mouse(d, dst, ctx);
+        if (!second.Ok) return ToolResult.Fail("Selected the source, but couldn't click the destination: " + second.Error, second.Data);
+        second.Data["picked"] = a.StrOrNull("cell") ?? a.StrOrNull("text") ?? "source";
+        return second;
+    }
+
+    private static ToolResult BoardTool(DesktopContext d, JsonObject a, ToolContext ctx)
+    {
+        var id = ctx.Caller.Id;
+        switch (a.Str("action"))
+        {
+            case "clear":
+                d.Boards.TryRemove(id, out _);
+                return ToolResult.Success("Board cleared.");
+            case "where":
+            {
+                var (pt, err) = CellPoint(d, id, a.Str("cell"));
+                if (pt is null) return ToolResult.Fail(err!);
+                var r = ObservationRect(d, id);
+                double nx = (pt.Value.x - r.X) * 1000.0 / Math.Max(1, r.Width - 1), ny = (pt.Value.y - r.Y) * 1000.0 / Math.Max(1, r.Height - 1);
+                return ToolResult.Success(new JsonObject { ["cell"] = a.Str("cell"), ["x"] = Math.Round(nx), ["y"] = Math.Round(ny) });
+            }
+            default:
+            {
+                if (!a.ContainsKey("x1") || !a.ContainsKey("y1") || !a.ContainsKey("x2") || !a.ContainsKey("y2"))
+                    return ToolResult.Fail("set needs x1,y1 (top-left corner of the board) and x2,y2 (bottom-right) from your latest look.");
+                if (LookGate(d.LastObservation.TryGetValue(id, out var seen) ? seen.Time : null, DateTimeOffset.Now) is { } blind) return ToolResult.Fail(blind);
+                var obs = ObservationRect(d, id);
+                var (ax, ay) = Map(obs, a.Num("x1"), a.Num("y1"));
+                var (bx, by) = Map(obs, a.Num("x2"), a.Num("y2"));
+                var rect = new ScreenRect(Math.Min(ax, bx), Math.Min(ay, by), Math.Abs(bx - ax), Math.Abs(by - ay));
+                if (rect.Width < 40 || rect.Height < 40) return ToolResult.Fail("That box is too small for a board: give the corners of the whole playing area.");
+                int cols = (int)a.Int("cols", 8), rows = (int)a.Int("rows", 8);
+                var win = d.WorkWindow(id);
+                d.Boards[id] = new DesktopContext.Board(rect, cols, rows, a.Bool("flipped"), win?.Handle ?? 0, win?.Bounds ?? default);
+                double ratio = (double)rect.Width / cols / ((double)rect.Height / rows);
+                var res = new JsonObject { ["board"] = $"{cols}x{rows}", ["flipped"] = a.Bool("flipped"), ["square_px"] = $"{rect.Width / cols}x{rect.Height / rows}" };
+                if (ratio is < 0.8 or > 1.25) res["warning"] = "Squares aren't square: the corners are probably off (include only the playing area, not the labels/border).";
+                return ToolResult.Success(res);
+            }
+        }
+    }
+
+    /// <summary>Screen point of a board cell, following the window if it moved since board(set).</summary>
+    private static ((int x, int y)? pt, string? error) CellPoint(DesktopContext d, string caller, string cell)
+    {
+        if (!d.Boards.TryGetValue(caller, out var b)) return (null, "No board set: look at it, then board(action=set, x1,y1,x2,y2).");
+        var f = BoardGrid.CellFraction(cell, b.Cols, b.Rows, b.Flipped);
+        if (f is null) return (null, $"'{cell}' isn't a square on this {b.Cols}x{b.Rows} board (use e.g. e4, or row,col like 3,5).");
+        int dx = 0, dy = 0;
+        if (b.Window != 0 && d.Windows?.ListWindows().FirstOrDefault(w => w.Handle == b.Window) is { } now && !b.WindowBoundsAtSet.IsEmpty)
+        {
+            if (now.Bounds.Width != b.WindowBoundsAtSet.Width || now.Bounds.Height != b.WindowBoundsAtSet.Height)
+                return (null, "The window was resized since board(set): look and set the board again.");
+            dx = now.Bounds.X - b.WindowBoundsAtSet.X; dy = now.Bounds.Y - b.WindowBoundsAtSet.Y;
+        }
+        return ((b.Rect.X + dx + (int)Math.Round(f.Value.fx * b.Rect.Width), b.Rect.Y + dy + (int)Math.Round(f.Value.fy * b.Rect.Height)), null);
+    }
+
     /// <summary>How old a look may be before x,y clicks need a fresh one.</summary>
     internal static readonly TimeSpan LookFreshFor = TimeSpan.FromSeconds(45);
 
@@ -1103,6 +1241,33 @@ public static class DesktopTools
         return all.FirstOrDefault(w => w.Title.Equals(t, StringComparison.OrdinalIgnoreCase))
             ?? all.FirstOrDefault(w => w.Title.Contains(t, StringComparison.OrdinalIgnoreCase))
             ?? all.FirstOrDefault(w => w.ProcessName.Contains(t, StringComparison.OrdinalIgnoreCase));
+    }
+}
+
+/// <summary>Board squares → position inside the board (0-1 fractions of its width/height).</summary>
+public static class BoardGrid
+{
+    private static readonly System.Text.RegularExpressions.Regex Chess = new(@"^\s*([a-zA-Z])\s*(\d{1,2})\s*$");
+    private static readonly System.Text.RegularExpressions.Regex RowCol = new(@"^\s*r?(\d{1,2})\s*(?:[,;x ]|c)\s*c?(\d{1,2})\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>"e4" (chess style: file letter from the left, rank number from the bottom; flipped = seen from black)
+    /// or "3,5" (row,col counted from the top-left, 1-based). Null when it isn't on the board.</summary>
+    public static (double fx, double fy)? CellFraction(string cell, int cols, int rows, bool flipped)
+    {
+        var m = Chess.Match(cell);
+        if (m.Success)
+        {
+            int col = char.ToLowerInvariant(m.Groups[1].Value[0]) - 'a', rank = int.Parse(m.Groups[2].Value);
+            if (col < 0 || col >= cols || rank < 1 || rank > rows) return null;
+            return flipped
+                ? ((cols - 1 - col + 0.5) / cols, (rank - 1 + 0.5) / rows)
+                : ((col + 0.5) / cols, (rows - rank + 0.5) / rows);
+        }
+        m = RowCol.Match(cell);
+        if (!m.Success) return null;
+        int r = int.Parse(m.Groups[1].Value), c = int.Parse(m.Groups[2].Value);
+        if (r < 1 || r > rows || c < 1 || c > cols) return null;
+        return ((c - 0.5) / cols, (r - 0.5) / rows);
     }
 }
 

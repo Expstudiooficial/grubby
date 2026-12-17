@@ -37,6 +37,8 @@ Want Gruby ready whenever your PC is? Turn on **Settings → Startup → Start G
 
 Want to **watch Gruby work**? Turn on **Settings → Permissions & privacy → Hands-on mode**. His own purple cursor then glides slowly to everything he clicks and shows what he types, key by key, while he works through the app like a person would. Your own mouse and keyboard stay yours the whole time. It's slower but much more fun to watch. Off by default. In hands-on mode he opens apps the way you would, through Windows search, and types websites and searches into your browser's address bar in a new tab. You can set his cursor speed (1 = quick, 4 = slow and showy). Turn it on or off from the tray menu, or just say "do it with your cursor" / "do it fast". He picks up the change immediately, even mid-conversation.
 
+**Plays board games properly.** Gruby marks out the board once, then moves by square ("e2 to e4"), either by holding and dragging the piece or by clicking the piece and then its square. This works for chess, checkers, tic-tac-toe, minesweeper and other grids, from white's or black's side.
+
 **Looks before he clicks.** Gruby has to look at your screen before clicking anywhere by position. If his last look is old, he looks again first. After each click he checks whether anything changed, and if nothing did he says so instead of claiming it worked.
 
 **Missions: he keeps going until it's done.** Say "play chess" and Gruby plays the whole game, move after move, until he wins, loses or you say "stop". The same works for any long job ("finish this level", "clean up my downloads folder"). Missions end on their own after 30 minutes by default, and say "stop" anytime (or press the emergency stop) to end one.

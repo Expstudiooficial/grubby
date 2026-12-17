@@ -765,3 +765,30 @@ public class LookFirstAndHonestyTests
         Assert.Contains("OFF", Gruby.Core.Persona.GrubyPersona.HandsOnEvent(false));
     }
 }
+
+public class BoardGridTests
+{
+    [Fact]
+    public void Chess_squares_map_from_whites_side_and_flip_for_black()
+    {
+        var a1 = BoardGrid.CellFraction("a1", 8, 8, false)!.Value;
+        Assert.Equal(0.0625, a1.fx, 4); Assert.Equal(0.9375, a1.fy, 4);   // bottom-left
+        var h8 = BoardGrid.CellFraction("h8", 8, 8, false)!.Value;
+        Assert.Equal(0.9375, h8.fx, 4); Assert.Equal(0.0625, h8.fy, 4);   // top-right
+        var a1b = BoardGrid.CellFraction("a1", 8, 8, true)!.Value;
+        Assert.Equal(0.9375, a1b.fx, 4); Assert.Equal(0.0625, a1b.fy, 4); // black's view: top-right
+        Assert.Equal(BoardGrid.CellFraction("E4", 8, 8, false), BoardGrid.CellFraction("e4", 8, 8, false));
+    }
+
+    [Fact]
+    public void Row_col_cells_and_off_board_squares()
+    {
+        var c = BoardGrid.CellFraction("1,1", 3, 3, false)!.Value;            // tic-tac-toe top-left
+        Assert.Equal(1 / 6.0, c.fx, 4); Assert.Equal(1 / 6.0, c.fy, 4);
+        Assert.NotNull(BoardGrid.CellFraction("r9c30", 30, 16, false));       // minesweeper expert
+        Assert.Null(BoardGrid.CellFraction("i1", 8, 8, false));
+        Assert.Null(BoardGrid.CellFraction("a9", 8, 8, false));
+        Assert.Null(BoardGrid.CellFraction("4,4", 3, 3, false));
+        Assert.Null(BoardGrid.CellFraction("hello", 8, 8, false));
+    }
+}
