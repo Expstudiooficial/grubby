@@ -1251,21 +1251,32 @@ public class GamesAndLoopsTests
         Assert.Equal(nudge, Gruby.Core.Orchestration.ActionNudge.ShouldNudge(user, reply, calls));
 
     [Fact]
-    public void Mission_backs_off_and_ends_when_he_only_talks()
+    public void Mission_backs_off_but_never_ends_by_itself()
     {
         var r = new Gruby.Core.Orchestration.MissionRunner();
         var t0 = DateTimeOffset.Now;
         string? ended = null;
         r.Ended += (_, why, _) => ended = why;
-        r.Start("play chess", 30, t0);
+        r.Start("play chess", 0, t0);                                                        // no time limit
+        r.ReportTurn(0, "", t0.AddSeconds(1));                                               // quiet turns right after the start don't count
+        r.ReportTurn(0, "", t0.AddSeconds(2));
+        Assert.Equal(0, r.Current!.IdleReplies);
         var t = t0.AddSeconds(5);
         Assert.NotNull(r.NextNudge(t, TimeSpan.FromSeconds(5), true));
         r.ReportTurn(0, "Jasné, ideme na to!", t.AddSeconds(1));
+        Assert.Equal(1, r.Current!.IdleReplies);
         Assert.Null(r.NextNudge(t.AddSeconds(3), TimeSpan.FromSeconds(5), true));         // waits longer after a talk-only answer
-        var n2 = r.NextNudge(t.AddSeconds(6), TimeSpan.FromSeconds(5), true);
-        Assert.Contains("NOTHING happened", n2);
-        for (int i = 0; i < 3 && ended is null; i++) r.ReportTurn(0, "Jasné, ideme na to!", t.AddSeconds(7 + i));
-        Assert.NotNull(ended);                                                             // stuck → ended, no endless repeats
+        Assert.Contains("NOTHING happened", r.NextNudge(t.AddSeconds(6), TimeSpan.FromSeconds(5), true));
+        for (int i = 0; i < 20; i++)
+        {
+            var at = t.AddSeconds(10 + i * 50);
+            r.NextNudge(at, TimeSpan.FromSeconds(60), true);
+            r.ReportTurn(0, "Jasné, ideme na to!", at.AddSeconds(1));
+        }
+        Assert.Null(ended);                                                                  // hours of nothing: still running, just quieter
+        Assert.NotNull(r.NextNudge(t.AddHours(5), TimeSpan.FromSeconds(60), true));
+        r.ReportTurn(2, "", t.AddHours(5).AddSeconds(1));                                    // he acted: back to normal pace
+        Assert.Equal(0, r.Current!.IdleReplies);
         Assert.True(Gruby.Core.Orchestration.MissionRunner.Similar("Jasné, ideme na to!", "jasné ideme na to"));
     }
 }

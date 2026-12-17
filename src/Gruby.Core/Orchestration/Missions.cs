@@ -11,7 +11,10 @@ public sealed class Mission
 {
     public required string Goal { get; init; }
     public required DateTimeOffset Started { get; init; }
-    public int MaxMinutes { get; init; } = 30;
+    /// <summary>0 = no time limit: it runs until it's done or the user says stop.</summary>
+    public int MaxMinutes { get; init; }
+    /// <summary>A reminder was sent and his answer to it hasn't been seen yet.</summary>
+    public bool NudgePending { get; set; }
     public int Steps { get; set; }
     public DateTimeOffset LastNudge { get; set; } = DateTimeOffset.MinValue;
     public DateTimeOffset WaitUntil { get; set; } = DateTimeOffset.MinValue;
@@ -37,7 +40,7 @@ public sealed class MissionRunner
     {
         if (string.IsNullOrWhiteSpace(goal)) throw new ArgumentException("A mission needs a goal.");
         Mission? old;
-        var m = new Mission { Goal = goal.Trim(), Started = now, MaxMinutes = Math.Clamp(maxMinutes, 1, MaxAllowedMinutes), LastNudge = now };
+        var m = new Mission { Goal = goal.Trim(), Started = now, MaxMinutes = maxMinutes <= 0 ? 0 : Math.Clamp(maxMinutes, 1, MaxAllowedMinutes), LastNudge = now };
         lock (_lock) { old = _current; _current = m; }
         if (old is not null) Ended?.Invoke(old, "replaced by a new mission", true);
         Started?.Invoke(m);
@@ -63,25 +66,25 @@ public sealed class MissionRunner
         }
     }
 
-    /// <summary>Answers to nudges that only talk get the next nudge later and later; four in a row ends the mission (he's stuck,
-    /// and the user would otherwise hear the same line forever).</summary>
+    /// <summary>Answers to reminders that only talk (or repeat) push the next reminder later (up to 2.5 s × 16 = 40 s), so the
+    /// user doesn't hear the same line forever. It never ends the mission on its own.</summary>
     public const int MaxIdleReplies = 4;
 
     public void ReportTurn(int toolCalls, string reply, DateTimeOffset now)
     {
-        Mission? m;
         lock (_lock)
         {
-            m = _current;
-            if (m is null || now - m.LastNudge > TimeSpan.FromSeconds(45)) return;
+            var m = _current;
+            if (m is null) return;
             bool repeated = reply.Length > 0 && Similar(reply, m.LastReply);
             if (reply.Length > 0) m.LastReply = reply;
-            if (toolCalls > 0 && !repeated) { m.IdleReplies = 0; return; }
-            if (toolCalls > 0) return;
-            m.IdleReplies++;
-            if (m.IdleReplies < MaxIdleReplies) return;
+            if (toolCalls > 0 && !repeated) { m.IdleReplies = 0; m.NudgePending = false; return; }
+            // only his FIRST answer to a reminder counts (other turns — the start, tool follow-ups — aren't "doing nothing")
+            if (!m.NudgePending) return;
+            m.NudgePending = false;
+            if (toolCalls == 0 || repeated) m.IdleReplies = Math.Min(m.IdleReplies + 1, MaxIdleReplies);
         }
-        End("I got stuck: I kept talking instead of acting", byGruby: true);
+        // Never ends the mission by itself: it just waits longer between reminders. Only "stop", done or a time limit you set end it.
     }
 
     /// <summary>Two replies say basically the same thing (word overlap).</summary>
@@ -106,7 +109,7 @@ public sealed class MissionRunner
             if (_current is null) return null;
             m = _current;
         }
-        if (now - m.Started > TimeSpan.FromMinutes(m.MaxMinutes)) { End($"time limit ({m.MaxMinutes} min) reached"); return null; }
+        if (m.MaxMinutes > 0 && now - m.Started > TimeSpan.FromMinutes(m.MaxMinutes)) { End($"time limit ({m.MaxMinutes} min) reached"); return null; }
         var gap = TimeSpan.FromSeconds(MinGap.TotalSeconds * Math.Pow(2, Math.Min(m.IdleReplies, 4)));
         if (!connected || now < m.WaitUntil || quietFor < MinQuiet || now - m.LastNudge < gap) return null;
         lock (_lock)
@@ -114,6 +117,7 @@ public sealed class MissionRunner
             if (!ReferenceEquals(_current, m)) return null;
             m.Steps++;
             m.LastNudge = now;
+            m.NudgePending = true;
         }
         var mins = (int)(now - m.Started).TotalMinutes;
         if (m.IdleReplies > 0)
@@ -162,7 +166,7 @@ public sealed class MissionRunner
             Parameters = Schema.Object()
                 .Str("action", "start|wait|done|stop|status", required: true, enumValues: new[] { "start", "wait", "done", "stop", "status" })
                 .Str("goal", "What you're doing until it's finished, e.g. 'win this chess game on chess.com'.")
-                .Int("max_minutes", "Safety limit (default 30, max 240).", min: 1, max: MaxAllowedMinutes)
+                .Int("max_minutes", "Optional time limit. Leave it out: it runs until done or the user says stop.", min: 1, max: MaxAllowedMinutes)
                 .Int("seconds", "For wait.", min: 1, max: 300)
                 .Str("summary", "For done.").Str("reason", "For stop.").Build(),
             Audience = ToolAudience.Live,
@@ -175,10 +179,10 @@ public sealed class MissionRunner
                     case "start":
                         try
                         {
-                            var m = Start(a.Str("goal"), (int)a.Int("max_minutes", 30), now);
+                            var m = Start(a.Str("goal"), (int)a.Int("max_minutes", 0), now);
                             return Task.FromResult(ToolResult.Success(new JsonObject
                             {
-                                ["started"] = m.Goal, ["max_minutes"] = m.MaxMinutes,
+                                ["started"] = m.Goal, ["time_limit"] = m.MaxMinutes == 0 ? "none (until done or the user says stop)" : $"{m.MaxMinutes} min",
                                 ["next"] = "Do the first step now. You'll be nudged to continue whenever you go quiet.",
                             }));
                         }

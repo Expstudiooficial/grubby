@@ -21,7 +21,7 @@ public static partial class DesktopTools
             Name = "game",
             Description =
                 "Play games with real keyboard/mouse (the game window is brought to the front). " +
-                "autoplay = play a live top-down arena game (diep.io, arras.io and similar) by itself for `minutes`: it sees the " +
+                "autoplay = play a live top-down arena game (diep.io, arras.io and similar) by itself until the user says stop: it sees the " +
                 "screen many times a second, aims at the nearest target, shoots, dodges and keeps distance, upgrades, respawns. " +
                 "Use it whenever the user asks you to play a fast game like that; you can't react fast enough by hand. " +
                 "hold = hold keys (e.g. \"w\", \"w+d\", \"space\") for `seconds`, optionally aiming (box or x,y) and holding fire " +
@@ -33,7 +33,7 @@ public static partial class DesktopTools
                 .Str("keys", "For hold: keys held together, e.g. w | w+d | space | left").Num("seconds", "How long (0.1-10).", min: 0.1, max: 10)
                 .Str("box", "Aim target [ymin, xmin, ymax, xmax] 0-1000 in your latest look.").Num("x", XY, min: 0, max: 1000).Num("y", XY, min: 0, max: 1000)
                 .Bool("fire", "Hold the left mouse button (shoot) meanwhile.").Int("clicks", "For aim: clicks (default 1).", min: 0, max: 50)
-                .Num("minutes", "For autoplay (default 5, max 60).", min: 0.2, max: 60)
+                .Num("minutes", "For autoplay: optional time limit. Leave it out = play until the user says stop.", min: 0.2, max: 1440)
                 .Str("game", "Game name if known (e.g. diep.io): enables its extras like stat upgrades.").Build(),
             BaseRisk = RiskLevel.Low,
             Timeout = TimeSpan.FromSeconds(30),
@@ -66,13 +66,13 @@ public static partial class DesktopTools
                     case "autoplay":
                     {
                         if (d.Autopilot is null) return ToolResult.Fail("Autoplay isn't available here.");
-                        double minutes = Math.Clamp(a.Num("minutes", 5), 0.2, 60);
+                        double minutes = a.ContainsKey("minutes") ? Math.Clamp(a.Num("minutes"), 0.2, 1440) : 0; // 0 = no limit
                         string game = a.Str("game", "").ToLowerInvariant();
                         var handle = win.Handle;
                         d.Autopilot.Start("playing " + (game.Length > 0 ? game : "the game"), (ct, status) => ArenaLoopAsync(d, handle, game, minutes, status, ct));
                         return ToolResult.Success(new JsonObject
                         {
-                            ["status"] = $"playing now, for up to {minutes:0.#} min",
+                            ["status"] = minutes > 0 ? $"playing now, for up to {minutes:0.#} min" : "playing now, until the user says stop",
                             ["note"] = "It runs by itself. Say one short line at most, then stay quiet; you'll hear when it ends. " +
                                        "The user can say stop, or just grab the mouse to take over.",
                         });
@@ -122,10 +122,10 @@ public static partial class DesktopTools
             Description =
                 "Hands-free shorts/reels/TikTok: watches the video and goes to the next one when it ends (it notices the video " +
                 "starting over), like the user would. Works on the window in front (or the one you looked at last). start | stop. " +
-                "Use when the user asks to scroll shorts/reels for them. Runs by itself until stopped or `count` videos.",
+                "Use when the user asks to scroll shorts/reels for them. Runs by itself until the user says stop.",
             Parameters = Schema.Object()
                 .Str("action", "start|stop", required: true, enumValues: new[] { "start", "stop" })
-                .Int("count", "How many videos (default 30).", min: 1, max: 500)
+                .Int("count", "Optional: stop after this many videos. Leave it out = until the user says stop.", min: 1, max: 100000)
                 .Int("max_seconds", "Skip a video after this long anyway (default 90).", min: 5, max: 600)
                 .Int("min_seconds", "Watch at least this long (default 4).", min: 1, max: 120).Build(),
             BaseRisk = RiskLevel.Low,
@@ -138,7 +138,7 @@ public static partial class DesktopTools
                 var win = PickWindow(d, ctx.Caller.Id, @"shorts|reels|tiktok|youtube|instagram");
                 if (win is null) return ToolResult.Fail("Open the shorts first (YouTube Shorts, Reels or TikTok in the browser).");
                 if (!win.IsForeground) { d.Windows?.Focus(win.Handle); await Task.Delay(250, ctx.CancellationToken); }
-                int count = (int)a.Int("count", 30), maxS = (int)a.Int("max_seconds", 90), minS = (int)a.Int("min_seconds", 4);
+                int count = (int)a.Int("count", 0), maxS = (int)a.Int("max_seconds", 90), minS = (int)a.Int("min_seconds", 4);
                 var handle = win.Handle;
                 d.Autopilot.Start("scrolling shorts", (ct, status) => ScrollLoopAsync(d, handle, count, minS, maxS, status, ct));
                 return ToolResult.Success(new JsonObject
@@ -221,7 +221,7 @@ public static partial class DesktopTools
         var input = d.Input!;
         var held = new HashSet<string>();
         bool firing = false;
-        var end = DateTimeOffset.Now + TimeSpan.FromMinutes(minutes);
+        var end = minutes > 0 ? DateTimeOffset.Now + TimeSpan.FromMinutes(minutes) : DateTimeOffset.MaxValue;
         var rnd = new Random();
         bool diep = game.Contains("diep") || game.Contains("arras");
         string[] upgrades = { "7", "6", "5", "4", "8", "7", "6", "5", "2", "3" };
@@ -248,14 +248,38 @@ public static partial class DesktopTools
             {
                 var win = d.Windows?.Get(window) ?? await FindAsync(d, window, ct);
                 if (win is null) return "the game window was closed";
-                if (!win.IsForeground) { SetKeys(Array.Empty<string>()); await Task.Delay(400, ct); if (d.Windows?.Foreground()?.Handle != window) return "you switched away from the game"; continue; }
-                // the user grabbed the mouse: they're taking over
+                if (!win.IsForeground || win.IsMinimized)
+                {
+                    // the game isn't in front (you switched, a popup…): let go of everything and wait for it, never quit
+                    SetKeys(Array.Empty<string>());
+                    if (firing) { input.MouseUp(MouseButton.Left); firing = false; }
+                    status("paused: the game isn't in front");
+                    await Task.Delay(1500, ct);
+                    continue;
+                }
+                // you moved the mouse yourself: pause for a moment and let you play, then carry on
                 var cur = input.CursorPosition();
-                if (lastSet is { } ls && Math.Abs(cur.x - ls.x) + Math.Abs(cur.y - ls.y) > 60) return "you took over the mouse";
+                if (lastSet is { } ls && Math.Abs(cur.x - ls.x) + Math.Abs(cur.y - ls.y) > 80)
+                {
+                    SetKeys(Array.Empty<string>());
+                    if (firing) { input.MouseUp(MouseButton.Left); firing = false; }
+                    status("paused: you're using the mouse");
+                    lastSet = null;
+                    var still = input.CursorPosition();
+                    for (int i = 0; i < 60; i++) // resume after ~3 s without you moving it
+                    {
+                        await Task.Delay(100, ct);
+                        var p = input.CursorPosition();
+                        if (Math.Abs(p.x - still.x) + Math.Abs(p.y - still.y) > 3) { still = p; i = 0; }
+                    }
+                    continue;
+                }
 
                 var r = win.Bounds;
                 int w = 160, h = Math.Max(60, (int)(160.0 * r.Height / Math.Max(1, r.Width)));
-                var rgb = d.Screen!.ColorThumbnail(r, w, h);
+                byte[] rgb;
+                try { rgb = d.Screen!.ColorThumbnail(r, w, h); }
+                catch { await Task.Delay(300, ct); continue; } // a capture hiccup is never a reason to stop
                 frames++;
                 var self = ArenaVision.OwnColor(rgb, w, h);
                 if (self is not null) { own ??= self; noSelfSince = DateTimeOffset.MinValue; }
@@ -277,7 +301,7 @@ public static partial class DesktopTools
                 {
                     int sx = r.X + (int)(target.X / w * r.Width), sy = r.Y + (int)(target.Y / h * r.Height);
                     input.MoveMouse(sx, sy);
-                    lastSet = (sx, sy);
+                    lastSet = input.CursorPosition(); // where it really landed (DPI scaling can shift it a bit)
                     if (!firing) { input.MouseDown(MouseButton.Left); firing = true; }
                     // keep a comfortable distance, strafe around the target
                     double dx = target.X - cx, dy = target.Y - cy, dist = Math.Max(1, target.Distance);
@@ -310,7 +334,7 @@ public static partial class DesktopTools
                 }
                 await Task.Delay(70, ct);
             }
-            return ct.IsCancellationRequested ? "stopped" : $"played for {minutes:0.#} min";
+            return ct.IsCancellationRequested ? "stopped" : $"played for {minutes:0.#} min (the limit you set)";
         }
         finally
         {
@@ -336,9 +360,16 @@ public static partial class DesktopTools
             // only the middle of the window: that's where the video is (no comments, sidebars, progress bars)
             var r = w.Bounds;
             var mid = new ScreenRect(r.X + r.Width * 3 / 10, r.Y + r.Height / 6, r.Width * 4 / 10, r.Height * 2 / 3);
-            try { return d.Screen!.Thumbnail(mid, FrameDiff.ThumbW, FrameDiff.ThumbH); } catch { return null; }
+            try
+            {
+                // in front: the screen; behind other windows: the window's own pixels (so your other windows don't confuse it)
+                return w.IsForeground ? d.Screen!.Thumbnail(mid, FrameDiff.ThumbW, FrameDiff.ThumbH)
+                                      : d.Screen!.WindowThumbnail(window, r, FrameDiff.ThumbW, FrameDiff.ThumbH);
+            }
+            catch { return null; }
         }
-        for (int n = 1; n <= count; n++)
+        int misses = 0;
+        for (int n = 1; count <= 0 || n <= count; n++)
         {
             status($"watching video {n}");
             var started = DateTimeOffset.Now;
@@ -360,21 +391,36 @@ public static partial class DesktopTools
                 double secs = (DateTimeOffset.Now - started).TotalSeconds;
                 if (Looped(diff, maxSeen, secs, minS) || secs > maxS) break;
             }
-            if (d.Windows?.Foreground()?.Handle != window) { d.Windows?.Focus(window); await Task.Delay(300, ct); }
-            if (d.Windows?.Foreground()?.Handle != window) return "the video window isn't in front anymore";
-            // next video: Down arrow (YouTube Shorts, Reels, TikTok); if that did nothing, scroll the wheel
+            // next video. In front: Down arrow (YouTube Shorts, Reels, TikTok), else the mouse wheel. Behind other windows:
+            // the same keys/wheel sent straight to that window, so you can keep doing something else. Never quits on a miss.
             var before = Thumb();
-            input.PressKeys("down");
-            await Task.Delay(1100, ct);
-            if (before is not null && Thumb() is { } after && FrameDiff.MeanAbsDiff(before, after) < 6)
+            if (d.Windows!.Get(window) is not { } ww) { if (await FindAsync(d, window, ct) is null) return "the video window was closed"; continue; }
+            var b = ww.Bounds;
+            bool moved = false;
+            for (int attempt = 0; attempt < 4 && !moved; attempt++)
             {
-                if (d.Windows!.Get(window) is not { } ww) return "the video window was closed";
-                var b = ww.Bounds;
-                input.Scroll(b.X + b.Width / 2, b.Y + b.Height / 2, -1, false);
+                bool front = d.Windows.Foreground()?.Handle == window;
+                switch (attempt)
+                {
+                    case 0 when front: input.PressKeys("down"); break;
+                    case 0: d.Background?.PressKey(window, "down"); break;
+                    case 1 when front: input.Scroll(b.X + b.Width / 2, b.Y + b.Height / 2, -1, false); break;
+                    case 1: d.Background?.Scroll(window, b.X + b.Width / 2, b.Y + b.Height / 2, -1, false); break;
+                    case 2: d.Windows.Focus(window); await Task.Delay(300, ct); input.PressKeys("down"); break;
+                    default: input.Scroll(b.X + b.Width / 2, b.Y + b.Height / 2, -1, false); break;
+                }
                 await Task.Delay(1100, ct);
-                if (Thumb() is { } after2 && FrameDiff.MeanAbsDiff(before, after2) < 6) return "the next video didn't come (is it a shorts/reels page?)";
+                moved = before is null || Thumb() is not { } after || FrameDiff.MeanAbsDiff(before, after) >= 6;
+            }
+            if (moved) misses = 0;
+            else
+            {
+                misses++;
+                status($"couldn't get the next video ({misses}x): is the shorts page in front?");
+                await Task.Delay(Math.Min(15000, 2000 * misses), ct); // keep trying, slower
+                n--;
             }
         }
-        return $"watched {count} videos";
+        return $"watched {count} videos (the number you asked for)";
     }
 }
