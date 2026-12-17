@@ -126,7 +126,7 @@ public static partial class DesktopTools
             Parameters = Schema.Object()
                 .Str("action", "start|stop", required: true, enumValues: new[] { "start", "stop" })
                 .Int("count", "Optional: stop after this many videos. Leave it out = until the user says stop.", min: 1, max: 100000)
-                .Int("max_seconds", "Skip a video after this long anyway (default 90).", min: 5, max: 600)
+                .Int("max_seconds", "Skip a video after this long anyway (default 75).", min: 5, max: 600)
                 .Int("min_seconds", "Watch at least this long (default 4).", min: 1, max: 120).Build(),
             BaseRisk = RiskLevel.Low,
             Audience = ToolAudience.Live,
@@ -138,7 +138,7 @@ public static partial class DesktopTools
                 var win = PickWindow(d, ctx.Caller.Id, @"shorts|reels|tiktok|youtube|instagram");
                 if (win is null) return ToolResult.Fail("Open the shorts first (YouTube Shorts, Reels or TikTok in the browser).");
                 if (!win.IsForeground) { d.Windows?.Focus(win.Handle); await Task.Delay(250, ctx.CancellationToken); }
-                int count = (int)a.Int("count", 0), maxS = (int)a.Int("max_seconds", 90), minS = (int)a.Int("min_seconds", 4);
+                int count = (int)a.Int("count", 0), maxS = (int)a.Int("max_seconds", 75), minS = (int)a.Int("min_seconds", 4);
                 var handle = win.Handle;
                 d.Autopilot.Start("scrolling shorts", (ct, status) => ScrollLoopAsync(d, handle, count, minS, maxS, status, ct));
                 return ToolResult.Success(new JsonObject
@@ -350,6 +350,59 @@ public static partial class DesktopTools
     internal static bool Looped(double diffToStart, double maxDiffSeen, double elapsedSeconds, double minSeconds) =>
         elapsedSeconds >= minSeconds && maxDiffSeen > 10 && diffToStart < 3.5;
 
+    /// <summary>
+    /// Notices a short/reel starting over. Remembers the first few seconds (many frames, not one: a single frame is easy to miss
+    /// between two samples), learns how much the picture normally moves, then waits for the video to wander off and come back to
+    /// any of those opening frames twice in a row.
+    /// </summary>
+    internal sealed class LoopWatch
+    {
+        private readonly List<byte[]> _early = new();
+        private readonly List<double> _motion = new();
+        private byte[]? _prev;
+        private double _far;
+        private int _hits;
+        private readonly double _earlySeconds;
+
+        public LoopWatch(double earlySeconds = 3.5) => _earlySeconds = earlySeconds;
+
+        /// <summary>Every frame so far was flat (black/blank): the capture can't see the video.</summary>
+        public bool Blind { get; private set; } = true;
+        public double Threshold { get; private set; } = 3.5;
+
+        /// <summary>Feed a frame taken <paramref name="secs"/> after the video settled; true when it has started over.</summary>
+        public bool Add(byte[] frame, double secs)
+        {
+            if (Spread(frame) > 3) Blind = false;
+            if (_prev is not null) { if (secs < _earlySeconds) _motion.Add(FrameDiff.MeanAbsDiff(_prev, frame)); }
+            _prev = frame;
+            if (secs < _earlySeconds || _early.Count == 0)
+            {
+                if (_early.Count < 24) _early.Add(frame);
+                if (_motion.Count > 0)
+                {
+                    var m = _motion.OrderBy(x => x).ElementAt(_motion.Count / 2);
+                    Threshold = Math.Clamp(0.6 * m + 2.0, 3.0, 18.0); // two samples of the same moment differ by about half a step
+                }
+                return false;
+            }
+            double dist = double.MaxValue;
+            foreach (var e in _early) dist = Math.Min(dist, FrameDiff.MeanAbsDiff(e, frame));
+            _far = Math.Max(_far, dist);
+            bool wentAway = _far >= Math.Max(2 * Threshold, 6);
+            _hits = wentAway && dist < Threshold ? _hits + 1 : 0;
+            return _hits >= 2;
+        }
+
+        private static double Spread(byte[] f)
+        {
+            if (f.Length == 0) return 0;
+            double mean = 0; foreach (var v in f) mean += v; mean /= f.Length;
+            double var = 0; foreach (var v in f) var += (v - mean) * (v - mean);
+            return Math.Sqrt(var / f.Length);
+        }
+    }
+
     private static async Task<string> ScrollLoopAsync(DesktopContext d, long window, int count, int minS, int maxS, Action<string> status, CancellationToken ct)
     {
         var input = d.Input!;
@@ -368,29 +421,35 @@ public static partial class DesktopTools
             }
             catch { return null; }
         }
-        int misses = 0;
+        int misses = 0, watched = 0;
         for (int n = 1; count <= 0 || n <= count; n++)
         {
-            status($"watching video {n}");
+            status(count > 0 ? $"watching video {n} of {count}" : $"watching video {n}");
+            await Task.Delay(1200, ct); // let the swipe animation and loading finish
             var started = DateTimeOffset.Now;
-            await Task.Delay(1500, ct);
-            var first = Thumb() ?? (await FindAsync(d, window, ct) is null ? null : Thumb());
-            if (first is null) return "the video window was closed";
-            double maxSeen = 0;
+            var watch = new LoopWatch();
+            bool blindNoted = false;
             while (true)
             {
-                await Task.Delay(400, ct);
                 var now = Thumb();
                 if (now is null)
                 {
-                    if (await FindAsync(d, window, ct) is null) return "the video window was closed";
+                    if (await FindAsync(d, window, ct) is null) return $"the video window was closed (watched {watched})";
+                    await Task.Delay(300, ct);
                     continue; // a hiccup (capture failed for a moment): keep watching
                 }
-                double diff = FrameDiff.MeanAbsDiff(first, now);
-                maxSeen = Math.Max(maxSeen, diff);
                 double secs = (DateTimeOffset.Now - started).TotalSeconds;
-                if (Looped(diff, maxSeen, secs, minS) || secs > maxS) break;
+                bool looped = watch.Add(now, secs);
+                if (secs >= minS && looped) break;
+                if (secs > maxS) { status($"video {n}: no end seen after {maxS}s, next one"); break; }
+                if (!blindNoted && secs > 5 && watch.Blind)
+                {
+                    blindNoted = true; // e.g. the browser hides its picture while it's behind other windows
+                    status($"video {n}: can't see it (bring the browser to the front); skipping every {maxS}s");
+                }
+                await Task.Delay(330, ct);
             }
+            watched++;
             // next video. In front: Down arrow (YouTube Shorts, Reels, TikTok), else the mouse wheel. Behind other windows:
             // the same keys/wheel sent straight to that window, so you can keep doing something else. Never quits on a miss.
             var before = Thumb();
@@ -410,9 +469,11 @@ public static partial class DesktopTools
                     default: input.Scroll(b.X + b.Width / 2, b.Y + b.Height / 2, -1, false); break;
                 }
                 await Task.Delay(1100, ct);
-                moved = before is null || Thumb() is not { } after || FrameDiff.MeanAbsDiff(before, after) >= 6;
+                var after = Thumb();
+                // can't see (blank capture): trust the key press rather than pressing again and skipping two videos
+                moved = before is null || after is null || FrameDiff.MeanAbsDiff(before, after) >= 6 || (Flat(before) && Flat(after));
             }
-            if (moved) misses = 0;
+            if (moved) { misses = 0; status($"next video ({watched} watched)"); }
             else
             {
                 misses++;
@@ -423,4 +484,6 @@ public static partial class DesktopTools
         }
         return $"watched {count} videos (the number you asked for)";
     }
+
+    private static bool Flat(byte[] f) => f.Length == 0 || f.Max() - f.Min() < 8;
 }

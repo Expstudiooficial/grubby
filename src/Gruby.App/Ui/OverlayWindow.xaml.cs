@@ -20,6 +20,7 @@ public partial class OverlayWindow : Window
     private readonly GrubyHost _host;
     private readonly Action<string?> _openDashboard;
     private readonly DispatcherTimer _hideTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _activityTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
     private DateTimeOffset _dormantSince = DateTimeOffset.Now;
     private DateTimeOffset _noticeUntil;
     private DateTimeOffset _indicatorUntil;
@@ -70,6 +71,13 @@ public partial class OverlayWindow : Window
         host.Settings.Changed += _ => Ui(ApplySettings);
 
         _hideTimer.Tick += (_, _) => AutoHideTick();
+        // live "what is he doing on his own" bar: refreshed often (cheap), and right away when something starts/ends
+        _activityTimer.Tick += (_, _) => RefreshActivity();
+        _activityTimer.Start();
+        brain.Autopilot.Started += _ => Ui(RefreshActivity);
+        brain.Autopilot.Ended += (_, _) => Ui(RefreshActivity);
+        brain.Missions.Started += _ => Ui(RefreshActivity);
+        brain.Missions.Ended += (_, _, _) => Ui(RefreshActivity);
         _hideTimer.Start();
         CompositionTarget.Rendering += OnRender;
         ApplySettings();
@@ -99,7 +107,8 @@ public partial class OverlayWindow : Window
         if (_noticeUntil != default && now > _noticeUntil) { NoticeText.Visibility = Visibility.Collapsed; _noticeUntil = default; }
         if (!IsVisible || _pinned || InputBox.IsKeyboardFocusWithin || IsMouseOver) return;
         var s = _host.Settings.Current;
-        bool busy = _host.Brain.State != BrainState.Dormant || _noticeUntil > now || IndicatorBar.Visibility == Visibility.Visible;
+        bool busy = _host.Brain.State != BrainState.Dormant || _noticeUntil > now || IndicatorBar.Visibility == Visibility.Visible
+                    || ActivityBar.Visibility == Visibility.Visible; // stays up while a job runs, so you always see what he's doing
         if (busy) return;
         if (s.OverlayAutoHideSeconds > 0 && now - _dormantSince > TimeSpan.FromSeconds(s.OverlayAutoHideSeconds)) Hide();
     }
@@ -175,6 +184,49 @@ public partial class OverlayWindow : Window
     {
         IndicatorBar.Visibility = Visibility.Collapsed;
         _indicatorUntil = default;
+    }
+
+    private void RefreshActivity()
+    {
+        var brain = _host.Brain;
+        var job = brain.Autopilot.Current;
+        var mission = brain.Missions.Current;
+        if (job is null && mission is null)
+        {
+            if (ActivityBar.Visibility != Visibility.Collapsed) { ActivityBar.Visibility = Visibility.Collapsed; _dormantSince = DateTimeOffset.Now; }
+            return;
+        }
+        string title, status;
+        if (job is not null)
+        {
+            title = $"{JobIcon(job)}  {Capitalize(job)} · {Clock(DateTimeOffset.Now - brain.Autopilot.StartedAt)}";
+            status = brain.Autopilot.Status;
+            if (mission is not null) status += $"\n🎯 {Trim(mission.Goal, 60)}";
+        }
+        else
+        {
+            title = $"🎯  {Trim(mission!.Goal, 48)} · {Clock(DateTimeOffset.Now - mission.Started)}";
+            status = $"working on it · step {mission.Steps}";
+        }
+        if (ActivityTitle.Text != title) ActivityTitle.Text = title;
+        if (ActivityStatus.Text != status) ActivityStatus.Text = status;
+        if (ActivityBar.Visibility != Visibility.Visible) { ActivityBar.Visibility = Visibility.Visible; Reveal(); }
+    }
+
+    private static string JobIcon(string job) =>
+        job.Contains("scroll", StringComparison.OrdinalIgnoreCase) ? "📱" :
+        job.Contains("chess", StringComparison.OrdinalIgnoreCase) ? "♟" : "🎮";
+
+    private static string Capitalize(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+
+    private static string Clock(TimeSpan t) =>
+        t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{(int)t.TotalMinutes}:{t.Seconds:00}";
+
+    private void ActivityStop_Click(object sender, RoutedEventArgs e)
+    {
+        _host.Brain.Autopilot.Stop("you pressed Stop");
+        _host.Brain.Missions.End("you pressed Stop");
+        RefreshActivity();
     }
 
     private void RefreshTasks()

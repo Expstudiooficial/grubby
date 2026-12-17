@@ -1342,3 +1342,88 @@ public class StartAndKeepGoingTests
         Assert.Equal(2, Gruby.Core.Tools.BuiltIn.DesktopTools.PickWindow(d, "live", "diep")!.Handle);   // no match: top real window, not Gruby
     }
 }
+
+public class ScrollAndStopTests
+{
+    // a fake short: the picture drifts between random key frames once a second; it loops after `length` seconds
+    private static Func<double, byte[]> Video(int length, int seed, double amount = 1.0)
+    {
+        var rnd = new Random(seed);
+        var keys = Enumerable.Range(0, length + 1).Select(_ => Enumerable.Range(0, 64 * 36).Select(_ => (byte)rnd.Next(256)).ToArray()).ToArray();
+        keys[length] = keys[0];
+        var bg = keys[0];
+        return t =>
+        {
+            t %= length;
+            int i = (int)t; double f = t - i;
+            var o = new byte[64 * 36];
+            for (int p = 0; p < o.Length; p++)
+            {
+                double v = keys[i][p] * (1 - f) + keys[i + 1][p] * f;
+                o[p] = (byte)Math.Clamp(bg[p] + (v - bg[p]) * amount, 0, 255);
+            }
+            return o;
+        };
+    }
+
+    private static double? FirstLoop(Func<double, byte[]> video, double startAt, double maxSecs = 90)
+    {
+        var w = new Gruby.Core.Tools.BuiltIn.DesktopTools.LoopWatch();
+        for (double s = 0; s < maxSecs; s += 0.33)
+            if (w.Add(video(startAt + s), s)) return s;
+        return null;
+    }
+
+    [Theory]
+    [InlineData(15, 0.0)]
+    [InlineData(20, 1.7)]
+    [InlineData(32, 5.2)]
+    public void Notices_the_short_starting_over(int length, double startAt)
+    {
+        var at = FirstLoop(Video(length, length), startAt);
+        Assert.NotNull(at);
+        Assert.InRange(at!.Value, length - 0.5, length + 4.5);
+    }
+
+    [Fact]
+    public void Slow_calm_video_still_noticed()
+    {
+        var at = FirstLoop(Video(25, 7, amount: 0.25), 0.4);
+        Assert.NotNull(at);
+        Assert.InRange(at!.Value, 24.5, 29.5);
+    }
+
+    [Fact]
+    public void A_still_picture_never_counts_as_a_loop()
+    {
+        var rnd = new Random(3);
+        var still = Enumerable.Range(0, 64 * 36).Select(_ => (byte)rnd.Next(256)).ToArray();
+        var w = new Gruby.Core.Tools.BuiltIn.DesktopTools.LoopWatch();
+        for (double s = 0; s < 60; s += 0.33)
+        {
+            var f = (byte[])still.Clone();
+            f[rnd.Next(f.Length)] ^= 0x10; // a little noise
+            Assert.False(w.Add(f, s));
+        }
+        Assert.False(w.Blind);
+    }
+
+    [Fact]
+    public void Black_capture_is_reported_blind()
+    {
+        var w = new Gruby.Core.Tools.BuiltIn.DesktopTools.LoopWatch();
+        for (double s = 0; s < 10; s += 0.33) Assert.False(w.Add(new byte[64 * 36], s));
+        Assert.True(w.Blind);
+    }
+
+    [Theory]
+    [InlineData("stop", true)]
+    [InlineData("ok Gruby, that's enough", true)]
+    [InlineData("stačí", true)]
+    [InlineData("Gruby stop scrolling the shorts for me now please, I'm going to sleep", true)]
+    // the short's own audio, picked up by the mic
+    [InlineData("and then she said you need to stop doing that every single day if you want to grow", false)]
+    [InlineData("hey guys today I'll show you why you should never quit before the hardest part", false)]
+    public void Only_a_real_stop_command_stops_the_job(string said, bool stop) =>
+        Assert.Equal(stop, Gruby.Core.Orchestration.MissionRunner.IsStopCommand(said));
+}

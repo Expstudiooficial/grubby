@@ -127,6 +127,24 @@
           <TextBlock x:Name="IndicatorText" TextWrapping="Wrap" FontSize="12"/>
         </Border>
 
+        <!-- what Gruby is doing on his own right now (autoscroll, a game, a mission), until it stops -->
+        <Border x:Name="ActivityBar" Margin="0,8,0,0" CornerRadius="10" Padding="10,6" Background="{DynamicResource AccentSoft}"
+                BorderBrush="{DynamicResource Accent}" BorderThickness="1" Visibility="Collapsed">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="ActivityTitle" FontWeight="SemiBold" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="ActivityStatus" FontSize="11.5" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" MaxHeight="48"
+                         TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+            <Button x:Name="ActivityStopButton" Grid.Column="1" Style="{StaticResource DangerButton}" Content="Stop" Margin="8,0,0,0"
+                    Padding="12,4" VerticalAlignment="Center" ToolTip="Stop it now" Click="ActivityStop_Click"/>
+          </Grid>
+        </Border>
+
         <TextBlock x:Name="UserLine" Margin="0,8,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" MaxHeight="54"
                    TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
         <TextBlock x:Name="GrubyLine" Margin="0,4,0,0" TextWrapping="Wrap" MaxHeight="100" TextTrimming="CharacterEllipsis" FontSize="13.5" LineHeight="19"

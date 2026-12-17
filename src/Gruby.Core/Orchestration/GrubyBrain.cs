@@ -872,7 +872,7 @@ public sealed class GrubyBrain : IAsyncDisposable
         catch (Exception ex) { Log.Error("brain", "Transcript write failed", ex); }
         if (u.Length > 0) { UserTranscript?.Invoke(u, true); Interlocked.Exchange(ref _unansweredAmbient, 0); }
         // Only words said AFTER it started can stop it: the request itself ("play until I say stop") is not a stop.
-        bool saidStop = u.Length > 0 && MissionRunner.IsStop(u);
+        bool saidStop = u.Length > 0 && MissionRunner.IsStopCommand(u);
         if (saidStop && Missions.Current is { } mission && _userTurnStarted > mission.Started) Missions.End("you said stop");
         if (saidStop && Autopilot.Current is not null && _userTurnStarted > Autopilot.StartedAt) Autopilot.Stop("you said stop");
         // Safety net: he said "sure / one sec / take your time" to a PC request but called no tool, so nothing happened.

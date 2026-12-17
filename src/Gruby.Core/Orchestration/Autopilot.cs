@@ -22,6 +22,8 @@ public sealed class Autopilot
     public event Action<string>? Started;
     /// <summary>(name, how it ended)</summary>
     public event Action<string, string>? Ended;
+    /// <summary>The running job's status line changed (also fired on start and end), for the UI.</summary>
+    public event Action? Changed;
     /// <summary>Something Gruby should know/say (game over, stuck…).</summary>
     public event Action<string>? Report;
 
@@ -32,15 +34,16 @@ public sealed class Autopilot
         var cts = new CancellationTokenSource();
         lock (_lock) { _cts = cts; _name = name; _status = "starting"; StartedAt = DateTimeOffset.Now; }
         Started?.Invoke(name);
+        Changed?.Invoke();
         _ = Task.Run(async () =>
         {
             string how;
-            try { how = await job(cts.Token, s => { lock (_lock) if (ReferenceEquals(_cts, cts)) _status = s; }).ConfigureAwait(false); }
+            try { how = await job(cts.Token, s => { bool changed; lock (_lock) { changed = ReferenceEquals(_cts, cts) && _status != s; if (changed) _status = s; } if (changed) Changed?.Invoke(); }).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; } // Stop() already reported it
             catch (Exception ex) { how = "failed: " + ex.Message; Log.Warn("autopilot", $"{name} failed: {ex}"); }
             bool mine;
             lock (_lock) { mine = ReferenceEquals(_cts, cts); if (mine) { _cts = null; _name = null; } }
-            if (mine) Ended?.Invoke(name, how);
+            if (mine) { Ended?.Invoke(name, how); Changed?.Invoke(); }
         });
     }
 
@@ -51,6 +54,7 @@ public sealed class Autopilot
         if (cts is null) return false;
         cts.Cancel();
         Ended?.Invoke(name!, reason);
+        Changed?.Invoke();
         return true;
     }
 

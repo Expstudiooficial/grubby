@@ -148,6 +148,15 @@ public sealed class MissionRunner
     // "stop the music" / "pause the video" is about something else, not the mission.
     private static readonly Regex OtherObject = new(@"\b(stop|pause|cancel|quit)\s+(the|my|this|that)\s+(?!game|mission|task|match|work|job)\w+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    /// <summary>
+    /// A stop meant for the running job: a short command ("stop", "ok Gruby that's enough"). Long sentences that merely contain
+    /// "stop" are usually the video/game audio the mic picked up (a short saying "don't stop me now"), not the user.
+    /// </summary>
+    public static bool IsStopCommand(string userText) =>
+        IsStop(userText) && (Words(userText) <= 8 || Regex.IsMatch(userText, @"\bgrub+y\b", RegexOptions.IgnoreCase));
+
+    private static int Words(string t) => t.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+
     public static bool IsStop(string userText) =>
         StopWords.IsMatch(userText) && !Negated.IsMatch(userText) && !OtherObject.IsMatch(userText) && !Conditional.IsMatch(userText) && !ConditionalAfter.IsMatch(userText);
 
