@@ -37,6 +37,7 @@ public sealed class AgentTask
     public string? Verification { get; set; }
     public List<string> ChangedFiles { get; set; } = new();
     public string? Error { get; set; }
+    /// <summary>Unused (no token limit on tasks any more); kept so older saved tasks still load.</summary>
     public long TokenBudget { get; set; }
     public long TokensUsed { get; set; }
     public int Steps { get; set; }
@@ -143,7 +144,7 @@ public sealed class TaskManager : IDisposable
     }
 
     public AgentTask Create(string title, string instructions, string? context = null, string? workingDirectory = null,
-        TaskPriority priority = TaskPriority.Normal, bool needsDesktop = false, long tokenBudget = 600_000, string? chatId = null, string origin = "subagent")
+        TaskPriority priority = TaskPriority.Normal, bool needsDesktop = false, long tokenBudget = 0, string? chatId = null, string origin = "subagent")
     {
         var t = new AgentTask
         {

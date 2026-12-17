@@ -159,7 +159,7 @@ public static class TaskTools
                 var t = tasks.Create(a.Str("title"), a.Str("instructions"),
                     BuildContext(a.StrOrNull("working_note"), a.StrOrNull("context"), chatHistory?.Invoke()), wd ?? defaultWorkspace(),
                     a.Str("priority", "normal") switch { "high" => TaskPriority.High, "low" => TaskPriority.Low, _ => TaskPriority.Normal },
-                    a.Bool("needs_desktop"), s.DefaultTaskTokenBudget, chatId: chatId?.Invoke());
+                    a.Bool("needs_desktop"), 0, chatId: chatId?.Invoke());
                 var running = tasks.Active().Count(x => x.Status == AgentTaskStatus.Running);
                 return Task.FromResult(ToolResult.Success(new JsonObject
                 {

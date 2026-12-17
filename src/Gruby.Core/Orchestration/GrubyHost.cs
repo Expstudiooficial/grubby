@@ -253,7 +253,7 @@ public sealed class GrubyHost : IAsyncDisposable
             case AutomationActionKind.Subagent:
                 var t = Tasks.Create("⏰ " + a.Name, text, $"Started by the automation “{a.Name}” ({a.TriggerText}), not by a live request. " +
                     "Work quietly; finish with a short summary the user can read later.",
-                    Paths.DefaultWorkspace, TaskPriority.Normal, needsDesktop: false, Settings.Current.DefaultTaskTokenBudget,
+                    Paths.DefaultWorkspace, TaskPriority.Normal, needsDesktop: false, 0,
                     chatId: Brain.ConversationId, origin: "automation");
                 Brain.Notify($"⏰ {a.Name}: subagent {t.Id} started", NoticeKind.Info);
                 break;

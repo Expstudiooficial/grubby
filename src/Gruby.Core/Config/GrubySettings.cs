@@ -164,8 +164,8 @@ public sealed class GrubySettings
 
     // --- Tasks ------------------------------------------------------------------------------------------
     public int MaxConcurrentTasks { get; set; } = 2;
-    public int DefaultTaskTokenBudget { get; set; } = 600_000;
-    public int MaxStepsPerTask { get; set; } = 80;
+    /// <summary>Steps a subagent may take; 0 = no limit (games and long jobs run until they're done or you cancel them).</summary>
+    public int MaxStepsPerTask { get; set; } = 0;
     public string? WorkerThinkingLevel { get; set; }  // null = model default
 
     // --- Memory -------------------------------------------------------------------------------------
@@ -200,6 +200,11 @@ public sealed class GrubySettings
             if (ProactiveIntervalSeconds == 45) ProactiveIntervalSeconds = 30; // old default → chattier new default
             SchemaVersion = 4;
         }
+        if (SchemaVersion < 5)
+        {
+            if (MaxStepsPerTask == 80) MaxStepsPerTask = 0; // old cap stopped chess games halfway → no limit
+            SchemaVersion = 5;
+        }
         HumorIntensity = Math.Clamp(HumorIntensity, 0, 10);
         WakeWordSensitivity = Math.Clamp(WakeWordSensitivity, 0, 1);
         PauseBeforeReplyMs = Math.Clamp(PauseBeforeReplyMs, 400, 4000);
@@ -209,8 +214,7 @@ public sealed class GrubySettings
         ScreenshotMaxWidth = Math.Clamp(ScreenshotMaxWidth, 640, 3840);
         JpegQuality = Math.Clamp(JpegQuality, 30, 95);
         MaxConcurrentTasks = Math.Clamp(MaxConcurrentTasks, 1, 6);
-        MaxStepsPerTask = Math.Clamp(MaxStepsPerTask, 5, 400);
-        DefaultTaskTokenBudget = Math.Clamp(DefaultTaskTokenBudget, 20_000, 20_000_000);
+        MaxStepsPerTask = MaxStepsPerTask <= 0 ? 0 : Math.Clamp(MaxStepsPerTask, 5, 5000);
         OverlayAutoHideSeconds = Math.Clamp(OverlayAutoHideSeconds, 0, 600);
         ChatRecentTurns = Math.Clamp(ChatRecentTurns, 0, 40);
         LiveContextTriggerTokens = Math.Clamp(LiveContextTriggerTokens, 8_000, 128_000);

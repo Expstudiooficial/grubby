@@ -25,11 +25,11 @@ public sealed class RestGenerateClient : IGenerateClient
 public sealed class WorkerOptions
 {
     public required Func<string> Model { get; init; }
-    public Func<int> MaxSteps { get; init; } = () => 80;
+    public Func<int> MaxSteps { get; init; } = () => 0;
     public Func<string?> ThinkingLevel { get; init; } = () => null;
     /// <summary>Prompt tokens above which old tool outputs are compacted.</summary>
     /// <summary>Every step re-sends the whole history, so this also caps the input tokens each step costs.</summary>
-    public int CompactAboveTokens { get; init; } = 64_000;
+    public int CompactAboveTokens { get; init; } = 200_000;
     /// <summary>Client-side input tokens/minute guard for the worker model (0 = off).</summary>
     public Func<int> TokensPerMinute { get; init; } = () => 0;
     public int MaxToolOutputChars { get; init; } = 24_000;
@@ -103,7 +103,8 @@ public sealed class WorkerAgent
         var failures = new Dictionary<string, int>();   // identical failing calls → loop breaker
 
         run.ReportProgress("🚀 Started");
-        for (int step = 1; step <= _options.MaxSteps(); step++)
+        int maxSteps = _options.MaxSteps(); // 0 = no limit
+        for (int step = 1; maxSteps <= 0 || step <= maxSteps; step++)
         {
             ct.ThrowIfCancellationRequested();
             if (_usage is not null && _usage.IsExhausted(model, out var until))
@@ -147,12 +148,8 @@ public sealed class WorkerAgent
             var total = usage?["totalTokenCount"]?.GetValue<long>() ?? 0;
             run.AddTokens(total);
             run.IncrementStep();
-            if (step == _options.MaxSteps() - 2)
+            if (maxSteps > 0 && step == maxSteps - 2)
                 contents.Add(GeminiRestClient.UserText("[Runtime] Only 2 steps left. Wrap up now and call finish_task with an honest summary of what is and isn't done."));
-            // run.Task is the manager's live object, so TokensUsed already includes this call.
-            if (task.TokensUsed > task.TokenBudget && task.TokenBudget > 0)
-                return new TaskOutcome(false, $"Stopped: the task used its token budget ({task.TokenBudget:N0}).",
-                    null, changedFiles.ToList(), "budget_exceeded");
 
             var candidate = response["candidates"]?[0];
             var content = candidate?["content"] as JsonObject;
@@ -239,7 +236,7 @@ public sealed class WorkerAgent
                 return final;
             }
         }
-        return new TaskOutcome(false, $"Stopped after the maximum of {_options.MaxSteps()} steps without finishing.", null, changedFiles.ToList(), "max_steps");
+        return new TaskOutcome(false, $"Stopped after the maximum of {maxSteps} steps (Settings) without finishing.", null, changedFiles.ToList(), "max_steps");
     }
 
     /// <summary>One readable timeline line per worker action, e.g. "✓ Wrote primes.py" / "✗ Ran: pytest — exit code 1".</summary>

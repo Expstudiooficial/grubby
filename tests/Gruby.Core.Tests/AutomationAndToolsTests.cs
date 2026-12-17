@@ -1269,3 +1269,19 @@ public class GamesAndLoopsTests
         Assert.True(Gruby.Core.Orchestration.MissionRunner.Similar("Jasné, ideme na to!", "jasné ideme na to"));
     }
 }
+
+public class NoTaskLimitsTests
+{
+    [Fact]
+    public void Old_step_cap_is_lifted_and_no_token_budget_exists()
+    {
+        var s = new Gruby.Core.Config.GrubySettings { SchemaVersion = 4, MaxStepsPerTask = 80 };
+        s.Normalize();
+        Assert.Equal(0, s.MaxStepsPerTask);                       // 0 = no limit
+        Assert.Null(typeof(Gruby.Core.Config.GrubySettings).GetProperty("DefaultTaskTokenBudget"));
+        var custom = new Gruby.Core.Config.GrubySettings { SchemaVersion = 4, MaxStepsPerTask = 300 };
+        custom.Normalize();
+        Assert.Equal(300, custom.MaxStepsPerTask);                // a limit the user chose stays
+        Assert.Equal(200_000, new Gruby.Core.Agent.WorkerOptions { Model = () => "m" }.CompactAboveTokens);
+    }
+}

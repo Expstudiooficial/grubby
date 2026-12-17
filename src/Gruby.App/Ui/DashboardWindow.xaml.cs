@@ -390,7 +390,7 @@ public partial class DashboardWindow : Window
     {
         if (TaskGrid.SelectedItem is not AgentTask t) { TaskDetail.Text = "Select a task."; return; }
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"{t.Id} · {t.Title}\nStatus: {t.Status} · priority {t.Priority} · model {t.Model}\nSteps {t.Steps} · tokens {t.TokensUsed:N0}/{t.TokenBudget:N0}");
+        sb.AppendLine($"{t.Id} · {t.Title}\nStatus: {t.Status} · priority {t.Priority} · model {t.Model}\nSteps {t.Steps} · tokens used {t.TokensUsed:N0}");
         if (t.Question is not null) sb.AppendLine($"\n❓ QUESTION: {t.Question}");
         sb.AppendLine($"\nINSTRUCTIONS\n{t.Instructions}");
         if (t.ResultSummary is not null) sb.AppendLine($"\nRESULT\n{t.ResultSummary}");
@@ -408,7 +408,7 @@ public partial class DashboardWindow : Window
         if (text.Length == 0) return;
         NewTaskInput.Clear();
         _host.Tasks.Create(text.Length > 60 ? text[..60] + "…" : text, text, workingDirectory: _host.Paths.DefaultWorkspace,
-            tokenBudget: _host.Settings.Current.DefaultTaskTokenBudget, chatId: _host.Brain.ConversationId);
+            chatId: _host.Brain.ConversationId);
         LoadTasks();
     }
 
@@ -665,6 +665,7 @@ public partial class DashboardWindow : Window
         Number(p, "Worker tokens/minute (0 = only obey server limits)", e.WorkerTokensPerMinute, v => e.WorkerTokensPerMinute = v);
         Number(p, "Live context before compression (tokens)", e.LiveContextTriggerTokens, v => e.LiveContextTriggerTokens = v);
         Number(p, "Max parallel background tasks", e.MaxConcurrentTasks, v => e.MaxConcurrentTasks = v);
+        Number(p, "Subagent step limit (0 = no limit)", e.MaxStepsPerTask, v => e.MaxStepsPerTask = v);
         SettingsStatus.Text = "";
     }
 
