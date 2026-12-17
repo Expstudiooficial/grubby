@@ -176,7 +176,7 @@ public static class DesktopTools
                 bool known = d.LastElements.TryGetValue(ctx.Caller.Id, out var els) && els.TryGetValue(id, out r);
                 bool setValue = a.Str("action", "invoke") == "set_value";
                 bool showOff = d.Settings().HandsOn;
-                d.Cursor?.SetPace(showOff ? 2.2 : 1);
+                d.Cursor?.SetPace(showOff ? Pace(d.Settings()) : 1);
                 if (showOff && setValue) d.Cursor?.Say("Typing: " + (a.Str("value").Length > 30 ? a.Str("value")[..30] + "…" : a.Str("value")));
                 if (known && d.Cursor is not null && (d.Settings().GhostCursor || showOff))
                 {
@@ -222,7 +222,8 @@ public static class DesktopTools
         yield return new ToolDefinition
         {
             Name = "app",
-            Description = "Apps/files/websites. action: launch (installed app by name, optional args) | open (file, folder or URL with its default app) | find (search installed apps).",
+            Description = "Apps/files/websites. action: launch (installed app by name, optional args) | open (file, folder, URL, or an app link like " +
+                          "spotify:search:avicii, ms-settings:display, discord:, steam://, with its default app) | find (search installed apps).",
             Parameters = Schema.Object()
                 .Str("action", "launch|open|find", required: true, enumValues: new[] { "launch", "open", "find" })
                 .Str("name", "App name, path, URL or search text.", required: true).Str("args", "Command-line arguments.").Build(),
@@ -230,6 +231,38 @@ public static class DesktopTools
             Timeout = TimeSpan.FromSeconds(30),
             IsEnabled = () => d.Apps is not null,
             Handler = (a, ctx) => App(d, a, ctx),
+        };
+
+        // ================================================================== point
+        yield return new ToolDefinition
+        {
+            Name = "point",
+            Description = "Show the user where something is on screen without clicking it: Gruby's cursor glides there, circles it and shows a caption. " +
+                          "Use when teaching or explaining (\"click here\", \"this is the setting\"). Target by visible text (a label/button) or x,y from your last look.",
+            Parameters = Schema.Object()
+                .Str("text", "Visible label of the thing to point at.").Int("nth", "Which match, if several (1 = first).", min: 1)
+                .Num("x", "x in your last look's image").Num("y", "y in your last look's image")
+                .Str("caption", "Short note next to it, e.g. \"This one\" or \"Turn this on\".").Build(),
+            IsEnabled = () => d.Cursor is not null,
+            Handler = async (a, ctx) =>
+            {
+                var win = d.WorkWindow(ctx.Caller.Id);
+                (int x, int y)? at = null;
+                string? found = null;
+                if (a.StrOrNull("text") is { Length: > 0 } label && d.Uia is not null)
+                {
+                    var hit = await Task.Run(() => d.Uia.FindByText(win?.Handle ?? 0, label, (int)a.Int("nth", 1)), ctx.CancellationToken);
+                    if (hit is { } h) { at = (h.x, h.y); found = string.IsNullOrWhiteSpace(h.name) ? label : h.name; }
+                }
+                if (at is null && a.ContainsKey("x") && a.ContainsKey("y")) at = Map(ObservationRect(d, ctx.Caller.Id), a.Num("x"), a.Num("y"));
+                if (at is null) return ToolResult.Fail("Couldn't find that on screen. Look first, then give x,y (or a visible label).");
+                var cur = d.Cursor!;
+                cur.SetPace(Math.Max(1.4, Pace(d.Settings())));
+                cur.Say(a.StrOrNull("caption") ?? found ?? "Here");
+                await cur.MoveToAsync(at.Value.x, at.Value.y, ctx.CancellationToken);
+                for (int i = 0; i < 3; i++) { cur.Pulse("point"); await Task.Delay(420, ctx.CancellationToken); }
+                return ToolResult.Success(new JsonObject { ["pointed_at"] = found ?? $"{at.Value.x},{at.Value.y}", ["clicked"] = false });
+            },
         };
 
         // ================================================================== system
@@ -471,7 +504,7 @@ public static class DesktopTools
         // Hands-on mode: Gruby's OWN cursor glides there slowly and visibly; the click still goes to the app in the background,
         // so the user's mouse stays theirs.
         bool ghost = (s.GhostCursor || handsOn) && d.Cursor is not null;
-        d.Cursor?.SetPace(handsOn ? 2.2 : 1);
+        d.Cursor?.SetPace(handsOn ? Pace(s) : 1);
         if (ghost)
         {
             d.Cursor!.Say(action switch { "scroll" => "Scrolling", "drag" => "Dragging", _ => null });
@@ -573,6 +606,28 @@ public static class DesktopTools
     };
 
     private static async Task<ToolResult> Keyboard(DesktopContext d, JsonObject a, ToolContext ctx)
+    {
+        var result = await KeyboardCore(d, a, ctx);
+        var action = a.Str("action", a.ContainsKey("text") ? "type" : a.ContainsKey("name") ? "shortcut" : "press");
+        var text = a.Str("text").Trim();
+        // Check that typed text really went in, so Gruby never says "typed it" when it didn't.
+        if (action == "type" && result.Ok && text.Length > 0 && !a.Bool("enter") && d.Uia is not null)
+        {
+            var win = d.WorkWindow(ctx.Caller.Id) ?? d.Windows?.Foreground();
+            await Task.Delay(200, ctx.CancellationToken);
+            var present = await Task.Run(() => d.Uia.TextPresent(win?.Handle ?? 0, text), ctx.CancellationToken);
+            result.Data["verified"] = present switch
+            {
+                true => "yes: the text is in the field",
+                false => "NO: the text isn't in any field of that window, so it probably didn't go in (wrong field focused?). " +
+                         "Don't tell the user it's typed. Look, click into the right field (mouse text=…), then type again.",
+                _ => "couldn't read the field: look at the screen before saying it's done",
+            };
+        }
+        return result;
+    }
+
+    private static async Task<ToolResult> KeyboardCore(DesktopContext d, JsonObject a, ToolContext ctx)
     {
         var input = d.Input!;
         var action = a.Str("action", a.ContainsKey("text") ? "type" : a.ContainsKey("name") ? "shortcut" : "press");
@@ -740,6 +795,9 @@ public static class DesktopTools
             case "open":
             {
                 bool isUrl = Uri.TryCreate(name, UriKind.Absolute, out var u) && (u.Scheme is "http" or "https" or "mailto");
+                if (!isUrl && AppLink(name) is { } link) // spotify:search:avicii, ms-settings:display …
+                    return d.Apps!.OpenWithDefault(link) ? ToolResult.Success(new JsonObject { ["opened"] = link, ["note"] = "Look at the screen to continue (e.g. mouse text=… to press play)." })
+                                                        : ToolResult.Fail("That app doesn't seem to be installed (Windows couldn't open its link).");
                 if (!isUrl && name.Contains('.') && !name.Contains('\\') && !name.Contains('/') && !name.Contains(' ') && !File.Exists(name))
                 { name = "https://" + name; isUrl = true; }  // "youtube.com"
                 if (!isUrl)
@@ -757,10 +815,76 @@ public static class DesktopTools
             {
                 if (d.Settings().BlockedApplications.Any(b => name.Contains(b, StringComparison.OrdinalIgnoreCase)))
                     return ToolResult.Fail("That application is blocked in Gruby's settings.");
+                // Hands-on mode: open it like a person would, through Windows search, so the user sees it happen.
+                if (d.Settings().HandsOn && a.StrOrNull("args") is null && LooksLikeAppName(name) && d.Input is not null && d.Windows is not null)
+                    if (await LaunchViaSearchAsync(d, ctx, name) is { } shown) return shown;
                 var (ok, msg, pid) = await d.Apps!.LaunchAsync(name, a.StrOrNull("args"), ctx.CancellationToken);
                 return ok ? ToolResult.Success(new JsonObject { ["launched"] = msg, ["pid"] = pid }) : ToolResult.Fail(msg);
             }
         }
+    }
+
+    internal static double Pace(GrubySettings s) => Math.Clamp(s.HandsOnPace <= 0 ? 2.2 : s.HandsOnPace, 1, 4);
+
+    /// <summary>App link schemes Gruby may open (the app handles them; nothing runs that the user didn't install).</summary>
+    internal static readonly string[] AppSchemes =
+    {
+        "spotify", "ms-settings", "discord", "slack", "msteams", "zoommtg", "whatsapp", "tg", "ms-windows-store", "steam",
+        "ms-photos", "ms-clock", "ms-calculator", "ms-screenclip", "microsoft-edge", "obsidian", "notion", "vscode", "figma",
+    };
+
+    /// <summary>"spotify:search:avicii" → the same link, if its scheme is on the allowlist; otherwise null.</summary>
+    internal static string? AppLink(string text)
+    {
+        var t = text.Trim();
+        int colon = t.IndexOf(':');
+        if (colon < 2 || t.Contains(' ') && !t.StartsWith("spotify:search:", StringComparison.OrdinalIgnoreCase)) return null;
+        var scheme = t[..colon].ToLowerInvariant();
+        if (!AppSchemes.Contains(scheme)) return null;
+        if (scheme == "steam" && !t.StartsWith("steam://open/", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("steam://rungameid/", StringComparison.OrdinalIgnoreCase)
+            && !t.Equals("steam://", StringComparison.OrdinalIgnoreCase)) return null; // no installs/uninstalls via links
+        return t.Replace(" ", "%20");
+    }
+
+    internal static bool LooksLikeAppName(string name) =>
+        name.Length is > 1 and < 40 && !name.Contains('\\') && !name.Contains('/') && !name.Contains(':') && !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Win key, type the name, Enter, and wait for its window: like a person. Null = didn't work (caller falls back).</summary>
+    private static async Task<ToolResult?> LaunchViaSearchAsync(DesktopContext d, ToolContext ctx, string name)
+    {
+        var ct = ctx.CancellationToken;
+        var before = d.Windows!.ListWindows().Select(w => w.Handle).ToHashSet();
+        if (d.Cursor is not null && d.Screen?.Monitors().FirstOrDefault(m => m.IsPrimary) is { } mon)
+        {
+            d.Cursor.SetPace(Pace(d.Settings()));
+            d.Cursor.Say("Searching: " + name);
+            await d.Cursor.MoveToAsync(mon.Bounds.X + mon.Bounds.Width / 2, mon.Bounds.Y + mon.Bounds.Height - 24, ct);
+            d.Cursor.Pulse("click");
+        }
+        var typed = await RealInputAsync(d, ctx, null, () =>
+        {
+            d.Input!.PressKeys("win");
+            Thread.Sleep(650);
+            HandsOnInput.Type(d.Input, name, ct, d.UserBusy);
+            Thread.Sleep(800);
+            d.Input.PressKeys("enter");
+        }, null, "searched", restoreFocus: false);
+        if (!typed.Ok) return null;
+        var until = DateTimeOffset.Now + TimeSpan.FromSeconds(7);
+        while (DateTimeOffset.Now < until)
+        {
+            await Task.Delay(300, ct);
+            var fresh = d.Windows.ListWindows().FirstOrDefault(w => !before.Contains(w.Handle) && !string.IsNullOrWhiteSpace(w.Title)
+                && !w.ClassName.Contains("Search", StringComparison.OrdinalIgnoreCase));
+            if (fresh is not null)
+            {
+                d.Cursor?.Say(null);
+                return ToolResult.Success(new JsonObject { ["launched"] = fresh.Title, ["how"] = "Windows search (hands-on)", ["handle"] = fresh.Handle });
+            }
+        }
+        d.Input!.PressKeys("escape"); // close the search panel, then do it the quick way
+        d.Cursor?.Say(null);
+        return null;
     }
 
     private static ToolResult SystemAction(DesktopContext d, JsonObject a)

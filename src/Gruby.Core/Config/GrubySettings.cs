@@ -56,9 +56,13 @@ public sealed class GrubySettings
     public string SmartModel { get; set; } = "auto";
     /// <summary>Let Gruby hand hard questions to the smarter model (one extra request each time).</summary>
     public bool ThinkHard { get; set; } = true;
+    /// <summary>Longest a think call may take before Gruby gives up and answers himself (seconds).</summary>
+    public int ThinkMaxSeconds { get; set; } = 20;
     /// <summary>Hands-on mode: Gruby's own cursor glides slowly and visibly to everything he clicks and captions what he types,
     /// and he works through the visible UI like a person. Input still goes to apps in the background: the user's mouse stays theirs.</summary>
     public bool HandsOn { get; set; }
+    /// <summary>Hands-on cursor speed: 1 = quick, 4 = very slow and showy.</summary>
+    public double HandsOnPace { get; set; } = 2.2;
 
     // --- Voice & personality bounds --------------------------------------------------------
     public string Voice { get; set; } = "Puck";

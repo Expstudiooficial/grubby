@@ -565,6 +565,7 @@ public partial class DashboardWindow : Window
         Hint(p, $"Gruby's voice runs on {_host.ResolvedLiveModel ?? e.LiveModel}, which is built for fast conversation. For hard questions " +
                 "(math, code, plans, “why” questions) he can ask a stronger reasoning model first. Each use is one extra request on your key.");
         Check(p, "Let Gruby think hard on tricky questions (smarter answers, a second or two slower)", e.ThinkHard, v => e.ThinkHard = v);
+        Slider(p, "…longest he may think (seconds)", 8, 60, e.ThinkMaxSeconds, v => e.ThinkMaxSeconds = (int)Math.Round(v));
         Combo(p, "Reasoning model", new[] { "auto" }.Concat(candidates).ToArray(), e.SmartModel, v => e.SmartModel = v, editable: true);
         Hint(p, _host.AvailableModels.Count == 0 ? "“auto” = the newest Flash model your key has."
             : $"Right now: {_host.ResolveSmartModel()}");
@@ -649,6 +650,7 @@ public partial class DashboardWindow : Window
         Check(p, "Let Gruby control mouse & keyboard", e.AllowDesktopControl, v => e.AllowDesktopControl = v);
         Check(p, "Work in the background: Gruby clicks, scrolls and types into apps without taking over my mouse (I keep using my PC)", e.BackgroundControl, v => e.BackgroundControl = v);
         Check(p, "Hands-on mode: watch Gruby work: his own cursor glides slowly to everything he clicks and shows what he types, while you keep your own mouse and keyboard. Slower, but way cooler", e.HandsOn, v => e.HandsOn = v);
+        Slider(p, "…hands-on cursor speed (1 = quick, 4 = slow and showy)", 1, 4, e.HandsOnPace, v => e.HandsOnPace = Math.Round(v, 1));
         Check(p, "Allow terminal commands", e.AllowTerminal, v => e.AllowTerminal = v);
         Check(p, "Allow fetching web pages", e.AllowNetworkFetch, v => e.AllowNetworkFetch = v);
         Text(p, "Never show these apps (process names, comma separated)", string.Join(", ", e.ExcludedProcesses),

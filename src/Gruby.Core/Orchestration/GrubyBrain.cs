@@ -118,6 +118,20 @@ public sealed class GrubyBrain : IAsyncDisposable
 
         _tasks.TaskChanged += OnTaskChanged;
         _kill.Triggered += OnEmergencyStop;
+        _kill.Triggered += () => Missions.End("emergency stop");
+        Missions.Started += m => Raise($"🎯 On it until it's done: {m.Goal}  (say “stop” to end)", NoticeKind.Info);
+        Missions.Ended += (m, reason, byGruby) =>
+        {
+            Raise($"🎯 Mission ended: {reason}", NoticeKind.Info);
+            var session = _session;
+            if (!byGruby && _active && session?.IsConnected == true) // tell him, so he really stops
+                _ = Task.Run(async () =>
+                {
+                    await PaceLiveAsync().ConfigureAwait(false);
+                    await session.SendTextAsync($"[GRUBY SYSTEM EVENT] Your mission \"{m.Goal}\" was ended ({reason}). Stop working on it now; " +
+                                                "say one short line about where it got to.").ConfigureAwait(false);
+                });
+        };
         _vad.SpeechStarted += () => { _lastActivity = DateTimeOffset.Now; Metrics.Mark("speech_end"); };
         _vad.SpeechEnded += () =>
         {
@@ -264,8 +278,12 @@ public sealed class GrubyBrain : IAsyncDisposable
         finally { _activationLock.Release(); }
     }
 
+    /// <summary>The goal Gruby keeps working on until it's done or the user says stop (games, long jobs).</summary>
+    public MissionRunner Missions { get; } = new();
+
     private async Task DeactivateCoreAsync(string reason, bool summarize)
     {
+        Missions.End("the conversation ended");
         if (!_active && _session?.IsConnected != true) { SetState(BrainState.Dormant); return; }
         Log.Info("brain", "Deactivating: " + reason);
         _active = false;
@@ -375,6 +393,18 @@ public sealed class GrubyBrain : IAsyncDisposable
                     }
                     catch (Exception ex) { Log.Warn("brain", "Keep-alive failed: " + ex.Message); }
                 });
+            }
+
+            // Missions: whenever he goes quiet, nudge him to keep going (until done, stopped or timed out).
+            if (Missions.Current is not null)
+            {
+                _lastActivity = DateTimeOffset.Now; // a mission keeps the conversation alive
+                if (Missions.NextNudge(DateTimeOffset.Now, QuietFor, session?.IsConnected == true) is { } nudge && session is not null)
+                    _ = Task.Run(async () =>
+                    {
+                        await PaceLiveAsync().ConfigureAwait(false);
+                        await session.SendTextAsync(nudge).ConfigureAwait(false);
+                    });
             }
 
             if (s.StayListening) return;
@@ -542,6 +572,7 @@ public sealed class GrubyBrain : IAsyncDisposable
     /// </summary>
     public async Task<bool> SendAmbientAsync(string text)
     {
+        if (Missions.Current is not null) return false; // on a mission: no side chatter
         var session = _session;
         if (!_active || session?.IsConnected != true || QuietFor == TimeSpan.Zero) return false;
         _lastActivity = DateTimeOffset.Now;
@@ -802,6 +833,7 @@ public sealed class GrubyBrain : IAsyncDisposable
         }
         catch (Exception ex) { Log.Error("brain", "Transcript write failed", ex); }
         if (u.Length > 0) { UserTranscript?.Invoke(u, true); Interlocked.Exchange(ref _unansweredAmbient, 0); }
+        if (u.Length > 0 && Missions.Current is not null && MissionRunner.IsStop(u)) Missions.End("you said stop");
         if (_ambientPending && g.Length > 0 && u.Length == 0)
         {
             lock (_ambientRemarks)

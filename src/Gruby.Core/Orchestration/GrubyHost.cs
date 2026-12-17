@@ -132,6 +132,7 @@ public sealed class GrubyHost : IAsyncDisposable
             Rest = Rest, Model = ResolveSmartModel,
             ChatHistory = () => Brain is null ? null : Memory.BuildChatContext(Brain.ConversationId, 12, 6_000),
             Enabled = () => Settings.Current.ThinkHard,
+            MaxSeconds = () => Settings.Current.ThinkMaxSeconds,
         });
         Tools.Register(think);
         Tools.RegisterAll(PowerTools.Create(new PowerTools.Deps
@@ -159,6 +160,7 @@ public sealed class GrubyHost : IAsyncDisposable
             platform.Microphone, platform.Speaker, platform.WakeWord, platform.Input, platform.LiveTransportFactory, Ledger,
             SummarizeAsync);
         Brain.AttachSpeakerEvents();
+        Tools.Register(Brain.Missions.CreateTool());
         Tools.Register(new ToolDefinition
         {
             Name = "stop_listening",

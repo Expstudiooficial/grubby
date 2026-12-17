@@ -144,6 +144,26 @@ public interface IUiAutomation
     (int x, int y, string name)? FindByText(long window, string text, int nth = 1) => null;
     /// <summary>Scroll the scrollable area at a screen point inside <paramref name="window"/>; notches &gt; 0 = down/right.</summary>
     (bool ok, string message) ScrollAt(long window, int x, int y, int notches, bool horizontal) => (false, "unsupported");
+    /// <summary>Did <paramref name="typed"/> actually land in a text field of <paramref name="window"/>? true/false, or null when no
+    /// field could be read (password fields are never read). Only a yes/no comes back: field contents never leave this method.</summary>
+    bool? TextPresent(long window, string typed) => null;
+}
+
+/// <summary>Fuzzy "is this typed text in that field" check (apps reformat spaces, case, autocorrect a letter…).</summary>
+public static class TypedCheck
+{
+    private static string Squash(string s) => new(s.Where(c => !char.IsWhiteSpace(c)).Select(char.ToLowerInvariant).ToArray());
+
+    public static bool Contains(string? fieldValue, string typed)
+    {
+        if (string.IsNullOrEmpty(fieldValue)) return false;
+        var f = Squash(fieldValue); var t = Squash(typed);
+        if (t.Length == 0) return true;
+        if (f.Contains(t)) return true;
+        if (t.Length < 12) return false;
+        // long text: accept if its start and its end are both there (one autocorrected word in the middle is fine)
+        return f.Contains(t[..8]) && f.Contains(t[^8..]);
+    }
 }
 
 /// <summary>Extra Windows features for the pc_info / pc_control tools. Every member may return null/false when unsupported.</summary>

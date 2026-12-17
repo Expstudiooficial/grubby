@@ -28,15 +28,18 @@ public static class ThinkTool
         public required Func<string> Model { get; init; }
         public Func<string?>? ChatHistory { get; init; }
         public Func<bool>? Enabled { get; init; }
+        /// <summary>Hard cap on one think call (seconds); past it Gruby answers himself.</summary>
+        public Func<int>? MaxSeconds { get; init; }
     }
 
     public static ToolDefinition Create(Deps d) => new()
     {
         Name = "think",
         Description =
-            "Think hard before answering: sends a tricky question to a stronger reasoning model (with the recent conversation) and " +
-            "returns its answer. Use for math and calculations with several steps, code questions and debugging ideas, plans, " +
-            "comparisons and decisions, logic puzzles, explaining how/why something works, and whenever you're not sure. " +
+            "Think hard before answering: sends a genuinely hard question to a stronger reasoning model (with the recent conversation) and " +
+            "returns its answer. ONLY for real multi-step problems: math with several steps, code and debugging, plans, tricky " +
+            "comparisons/decisions, logic puzzles, a chess/game move. NOT for small talk, simple facts, opinions, single PC actions, or " +
+            "anything you can answer in one breath. Takes a few seconds (capped). " +
             "Put everything relevant into context (numbers, code, error text, what you saw on screen). Say a quick filler line first " +
             "(\"hmm, let me think\"), then relay the answer in your own words.",
         Parameters = Schema.Object()
@@ -46,19 +49,26 @@ public static class ThinkTool
         Audience = ToolAudience.Live,
         BaseRisk = RiskLevel.Safe,
         IsEnabled = d.Enabled,
-        Timeout = TimeSpan.FromSeconds(90),
+        Timeout = TimeSpan.FromSeconds(65),
         Handler = async (a, ctx) =>
         {
             var q = a.Str("question").Trim();
             if (q.Length == 0) return ToolResult.Fail("question is required.");
             var model = d.Model();
             var req = BuildRequest(q, a.StrOrNull("context"), d.ChatHistory?.Invoke());
+            int max = Math.Clamp(d.MaxSeconds?.Invoke() ?? 20, 5, 60);
+            using var cap = CancellationTokenSource.CreateLinkedTokenSource(ctx.CancellationToken);
+            cap.CancelAfter(TimeSpan.FromSeconds(max));
             try
             {
-                var resp = await d.Rest.GenerateContentAsync(model, req, ctx.CancellationToken, maxAttempts: 2).ConfigureAwait(false);
+                var resp = await d.Rest.GenerateContentAsync(model, req, cap.Token, maxAttempts: 1).ConfigureAwait(false);
                 var text = GeminiRestClient.ExtractText(resp)?.Trim();
                 if (string.IsNullOrEmpty(text)) return ToolResult.Fail("The reasoning model returned nothing; answer as best you can and say you're not sure.");
                 return ToolResult.Success(new JsonObject { ["answer"] = text, ["model"] = model });
+            }
+            catch (OperationCanceledException) when (!ctx.CancellationToken.IsCancellationRequested)
+            {
+                return ToolResult.Fail($"Thinking took longer than {max}s, so it was stopped. Answer now from what you know, briefly, and say if you're not sure.");
             }
             catch (GeminiApiException ex)
             {

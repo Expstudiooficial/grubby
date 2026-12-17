@@ -56,13 +56,13 @@ public class BackgroundControlTests
         public TimeSpan UserIdleTime() => Idle;
     }
 
-    private static (DesktopContext d, ToolDefinition keyboard, FakeInput input, FakeBackground bg, FakeWindows win) Setup(bool backgroundControl = true)
+    private static (DesktopContext d, ToolDefinition keyboard, FakeInput input, FakeBackground bg, FakeWindows win) Setup(bool backgroundControl = true, IUiAutomation? uia = null)
     {
         var input = new FakeInput();
         var bg = new FakeBackground();
         var win = new FakeWindows();
         var settings = new GrubySettings { BackgroundControl = backgroundControl, AllowDesktopControl = true };
-        var d = new DesktopContext { Input = input, Background = bg, Windows = win, Lease = new DesktopLease(), Settings = () => settings };
+        var d = new DesktopContext { Input = input, Background = bg, Windows = win, Lease = new DesktopLease(), Settings = () => settings, Uia = uia };
         var keyboard = DesktopTools.Create(d).Single(t => t.Name == "keyboard");
         return (d, keyboard, input, bg, win);
     }
@@ -119,6 +119,42 @@ public class BackgroundControlTests
         Assert.Equal("real input", r.Data?["how"]?.GetValue<string>());
         Assert.Empty(bg.Calls);
         Assert.Equal(2, win.Focuses); // Notepad forward, then the user's window back
+    }
+
+    private sealed class FakeUia(bool? present) : IUiAutomation
+    {
+        public string? Asked;
+        public IReadOnlyList<UiElementInfo> Inspect(long windowHandle, int maxDepth, int maxElements) => Array.Empty<UiElementInfo>();
+        public (bool ok, string message) Invoke(int elementId) => (false, "");
+        public (bool ok, string message) SetValue(int elementId, string value) => (false, "");
+        public bool? TextPresent(long window, string typed) { Asked = typed; return present; }
+    }
+
+    [Fact]
+    public async Task Typing_that_didnt_land_is_reported_so_Gruby_cant_claim_it_did()
+    {
+        var uia = new FakeUia(false);
+        var (d, keyboard, _, _, _) = Setup(uia: uia);
+        LookedAt(d, Notepad);
+        var r = await keyboard.Handler(new JsonObject { ["text"] = "hello" }, Ctx());
+        Assert.Equal("hello", uia.Asked);
+        Assert.StartsWith("NO", r.Data["verified"]!.GetValue<string>());
+
+        var ok = Setup(uia: new FakeUia(true));
+        LookedAt(ok.d, Notepad);
+        var r2 = await ok.keyboard.Handler(new JsonObject { ["text"] = "hello" }, Ctx());
+        Assert.StartsWith("yes", r2.Data["verified"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Typing_with_enter_isnt_checked_because_the_field_clears()
+    {
+        var uia = new FakeUia(false);
+        var (d, keyboard, _, _, _) = Setup(uia: uia);
+        LookedAt(d, Notepad);
+        var r = await keyboard.Handler(new JsonObject { ["text"] = "hello", ["enter"] = true }, Ctx());
+        Assert.Null(uia.Asked);
+        Assert.False(r.Data.ContainsKey("verified"));
     }
 }
 

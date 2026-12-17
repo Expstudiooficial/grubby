@@ -35,7 +35,13 @@ To open the dashboard later (chat, automations, memory, usage, activity log and 
 
 Want Gruby ready whenever your PC is? Turn on **Settings → Startup → Start Gruby automatically when Windows starts**. It starts quietly in the tray, listening for "Hey Gruby".
 
-Want to **watch Gruby work**? Turn on **Settings → Permissions & privacy → Hands-on mode**. His own purple cursor then glides slowly to everything he clicks and shows what he types, key by key, while he works through the app like a person would. Your own mouse and keyboard stay yours the whole time. It's slower but much more fun to watch. Off by default.
+Want to **watch Gruby work**? Turn on **Settings → Permissions & privacy → Hands-on mode**. His own purple cursor then glides slowly to everything he clicks and shows what he types, key by key, while he works through the app like a person would. Your own mouse and keyboard stay yours the whole time. It's slower but much more fun to watch. Off by default. In hands-on mode he even opens apps the way you would, through Windows search, and you can set his cursor speed (1 = quick, 4 = slow and showy).
+
+**Missions: he keeps going until it's done.** Say "play chess" and Gruby plays the whole game, move after move, until he wins, loses or you say "stop". The same works for any long job ("finish this level", "clean up my downloads folder"). Missions end on their own after 30 minutes by default, and say "stop" anytime (or press the emergency stop) to end one.
+
+**Does several things at once.** "Open Spotify, play Avicii and open two tabs about skydiving" happens in one go. He opens Spotify straight on its search page, then presses play. He can also **point** at things on your screen ("where's the Bluetooth setting?") without clicking them.
+
+**Honest about what he did.** After typing, Gruby checks that the text really landed in the field, and tells you when it didn't instead of pretending. Hard questions get a quick "think" with a time limit (Settings → Brains; 20 seconds by default), so he never thinks for minutes.
 
 Don't want Gruby working in the background? Turn off **Settings → Permissions & privacy → Work in the background**. It will then bring the app forward for each action and give your window back afterwards.
 

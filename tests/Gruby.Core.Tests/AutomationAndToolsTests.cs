@@ -5,6 +5,7 @@ using Auto = Gruby.Core.Automation.Automation;
 using Gruby.Core.Gemini;
 using Gruby.Core.Platform;
 using Gruby.Core.Tools.BuiltIn;
+using Gruby.Core.Orchestration;
 
 namespace Gruby.Core.Tests;
 
@@ -617,5 +618,109 @@ public class PersonalityTests
     {
         foreach (var p in Enum.GetValues<Gruby.Core.Config.PersonaStyle>())
             Assert.Contains(Gruby.Core.Persona.GrubyPersona.Presets, x => x.style == p);
+    }
+}
+
+public class MissionTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 12, 17, 18, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void Mission_nudges_only_when_quiet_and_spaced_out()
+    {
+        var m = new MissionRunner();
+        m.Start("win this chess game", 30, T0);
+        Assert.Null(m.NextNudge(T0.AddSeconds(5), TimeSpan.FromSeconds(0.5), true)); // still talking/working
+        Assert.Null(m.NextNudge(T0.AddSeconds(5), TimeSpan.FromSeconds(3), false));  // not connected
+        var n = m.NextNudge(T0.AddSeconds(5), TimeSpan.FromSeconds(3), true);
+        Assert.NotNull(n);
+        Assert.Contains("win this chess game", n);
+        Assert.Null(m.NextNudge(T0.AddSeconds(6), TimeSpan.FromSeconds(3), true));   // too soon after the last nudge
+        Assert.NotNull(m.NextNudge(T0.AddSeconds(9), TimeSpan.FromSeconds(3), true));
+        Assert.Equal(2, m.Current!.Steps);
+    }
+
+    [Fact]
+    public void Wait_holds_nudges_and_the_time_limit_ends_it()
+    {
+        var m = new MissionRunner();
+        string? endReason = null;
+        m.Ended += (_, r, _) => endReason = r;
+        m.Start("play chess", 5, T0);
+        Assert.True(m.Wait(20, T0));
+        Assert.Null(m.NextNudge(T0.AddSeconds(10), TimeSpan.FromSeconds(5), true));
+        Assert.NotNull(m.NextNudge(T0.AddSeconds(25), TimeSpan.FromSeconds(5), true));
+        Assert.Null(m.NextNudge(T0.AddMinutes(6), TimeSpan.FromSeconds(5), true));
+        Assert.Null(m.Current);
+        Assert.NotNull(endReason);
+    }
+
+    [Theory]
+    [InlineData("stop", true)]
+    [InlineData("ok that's enough, stop playing", true)]
+    [InlineData("stop the game", true)]
+    [InlineData("don't stop, keep going", false)]
+    [InlineData("stop the music for a sec", false)]
+    [InlineData("nice move", false)]
+    public void Stop_detection(string said, bool stop) => Assert.Equal(stop, MissionRunner.IsStop(said));
+
+    [Fact]
+    public async Task Mission_tool_start_status_done()
+    {
+        var m = new MissionRunner();
+        bool? byGruby = null;
+        m.Ended += (_, _, g) => byGruby = g;
+        var tool = m.CreateTool(() => T0);
+        var ctx = new Gruby.Core.Tools.ToolContext
+        {
+            Caller = Gruby.Core.Tools.ToolCaller.Live, CancellationToken = CancellationToken.None,
+            Permissions = new Gruby.Core.Security.PermissionEngine(() => new Gruby.Core.Config.GrubySettings(), new Gruby.Core.Security.DenyAllConfirmationBroker()),
+        };
+        Assert.True((await tool.Handler(new JsonObject { ["action"] = "start", ["goal"] = "beat level 3" }, ctx)).Ok);
+        Assert.Equal("beat level 3", (await tool.Handler(new JsonObject { ["action"] = "status" }, ctx)).Data["mission"]!.GetValue<string>());
+        Assert.True((await tool.Handler(new JsonObject { ["action"] = "done", ["summary"] = "won" }, ctx)).Ok);
+        Assert.True(byGruby);
+        Assert.False((await tool.Handler(new JsonObject { ["action"] = "done" }, ctx)).Ok);
+    }
+}
+
+public class AppLinkAndTypingTests
+{
+    [Theory]
+    [InlineData("spotify:search:avicii", "spotify:search:avicii")]
+    [InlineData("spotify:search:avicii true believer", "spotify:search:avicii%20true%20believer")]
+    [InlineData("ms-settings:bluetooth", "ms-settings:bluetooth")]
+    [InlineData("steam://rungameid/730", "steam://rungameid/730")]
+    [InlineData("steam://uninstall/730", null)]
+    [InlineData("file:///c:/windows/system32/cmd.exe", null)]
+    [InlineData("javascript:alert(1)", null)]
+    [InlineData("notepad", null)]
+    public void Only_allowlisted_app_links_open(string input, string? expected) => Assert.Equal(expected, DesktopTools.AppLink(input));
+
+    [Fact]
+    public void Windows_search_launch_only_for_plain_app_names()
+    {
+        Assert.True(DesktopTools.LooksLikeAppName("Spotify"));
+        Assert.True(DesktopTools.LooksLikeAppName("Visual Studio Code"));
+        Assert.False(DesktopTools.LooksLikeAppName(@"C:\tools\x.exe"));
+        Assert.False(DesktopTools.LooksLikeAppName("code.exe"));
+    }
+
+    [Fact]
+    public void Typed_text_check_is_forgiving_but_honest()
+    {
+        Assert.True(TypedCheck.Contains("Hello  World", "hello world"));
+        Assert.True(TypedCheck.Contains("Dear Sam, thanks for the help yesterday!", "thanks for the help yesterday"));
+        Assert.True(TypedCheck.Contains("thanks for teh help yesterday", "thanks for the help yesterday")); // one autocorrect in the middle
+        Assert.False(TypedCheck.Contains("", "hello"));
+        Assert.False(TypedCheck.Contains("search…", "avicii"));
+    }
+
+    [Fact]
+    public void Hands_on_pace_is_clamped()
+    {
+        Assert.Equal(2.2, DesktopTools.Pace(new Gruby.Core.Config.GrubySettings()));
+        Assert.Equal(4, DesktopTools.Pace(new Gruby.Core.Config.GrubySettings { HandsOnPace = 9 }));
+        Assert.Equal(1, DesktopTools.Pace(new Gruby.Core.Config.GrubySettings { HandsOnPace = 0.3 }));
     }
 }

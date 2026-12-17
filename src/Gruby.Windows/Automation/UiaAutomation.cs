@@ -172,6 +172,50 @@ public sealed class UiaAutomation : IUiAutomation
         return false;
     }
 
+    public bool? TextPresent(long window, string typed)
+    {
+        try
+        {
+            var root = window != 0 ? AutomationElement.FromHandle(new IntPtr(window)) : AutomationElement.FocusedElement;
+            // The focused field first (that's where typing goes), then any editable field in the window.
+            var candidates = new List<AutomationElement>();
+            try { if (AutomationElement.FocusedElement is { } f) candidates.Add(f); } catch { }
+            var walker = TreeWalker.ControlViewWalker;
+            var queue = new Queue<(AutomationElement el, int depth)>();
+            queue.Enqueue((root, 0));
+            int visited = 0;
+            while (queue.Count > 0 && visited++ < 1500)
+            {
+                var (el, depth) = queue.Dequeue();
+                try
+                {
+                    var ct = el.Current.ControlType;
+                    if (ct == ControlType.Edit || ct == ControlType.Document || ct == ControlType.ComboBox) candidates.Add(el);
+                }
+                catch { continue; }
+                if (depth >= 25) continue;
+                try { for (var c = walker.GetFirstChild(el); c is not null; c = walker.GetNextSibling(c)) queue.Enqueue((c, depth + 1)); } catch { }
+            }
+            bool anyReadable = false;
+            foreach (var el in candidates.Take(60))
+            {
+                try
+                {
+                    if (el.Current.IsPassword) continue;
+                    string? v = null;
+                    if (el.TryGetCurrentPattern(ValuePattern.Pattern, out var vp)) v = ((ValuePattern)vp).Current.Value;
+                    if (string.IsNullOrEmpty(v) && el.TryGetCurrentPattern(TextPattern.Pattern, out var tp)) v = ((TextPattern)tp).DocumentRange.GetText(20_000);
+                    if (v is null) continue;
+                    anyReadable = true;
+                    if (TypedCheck.Contains(v, typed)) return true;
+                }
+                catch { }
+            }
+            return anyReadable ? false : null;
+        }
+        catch { return null; }
+    }
+
     public (int x, int y, string name)? FindByText(long window, string text, int nth = 1)
     {
         try

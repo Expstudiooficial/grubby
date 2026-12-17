@@ -194,9 +194,9 @@ internal sealed class GhostCursorWindow : Window
 
     public void Ripple(string kind)
     {
-        var dur = TimeSpan.FromMilliseconds(kind == "double_click" ? 260 : 420);
+        var dur = TimeSpan.FromMilliseconds(kind == "double_click" ? 260 : kind == "point" ? 700 : 420);
         var st = (ScaleTransform)_ripple.RenderTransform;
-        var grow = new DoubleAnimation(1, kind == "scroll" ? 3 : 5.5, dur) { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } };
+        var grow = new DoubleAnimation(1, kind == "scroll" ? 3 : kind == "point" ? 7.5 : 5.5, dur) { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } };
         if (kind == "double_click") grow.RepeatBehavior = new RepeatBehavior(2);
         st.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
         st.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
