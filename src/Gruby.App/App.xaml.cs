@@ -77,6 +77,7 @@ public partial class App : System.Windows.Application
             Clipboard = new StaClipboard(),
             Background = new BackgroundInput(), Extras = new Gruby.Windows.SystemControl.PcExtras(),
             Cursor = new GhostCursor(Dispatcher),
+            SingingVoice = new SapiVoiceRenderer(), SoundPlayer = new NAudioSoundPlayer(),
             EmbeddedApiKey = EmbeddedKey.Get,
         });
         var host = _host;

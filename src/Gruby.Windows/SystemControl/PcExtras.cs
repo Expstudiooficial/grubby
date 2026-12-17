@@ -127,6 +127,22 @@ public sealed class PcExtras : IPcExtras
         public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
     }
 
+    public (byte r, byte g, byte b)? PixelAt(int x, int y)
+    {
+        var dc = GetDC(IntPtr.Zero);
+        if (dc == IntPtr.Zero) return null;
+        try
+        {
+            uint c = GetPixel(dc, x, y);
+            if (c == 0xFFFFFFFF) return null; // CLR_INVALID
+            return ((byte)(c & 0xFF), (byte)((c >> 8) & 0xFF), (byte)((c >> 16) & 0xFF));
+        }
+        finally { ReleaseDC(IntPtr.Zero, dc); }
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern uint GetPixel(IntPtr hdc, int x, int y);
     [DllImport("kernel32.dll")] private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS s);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);

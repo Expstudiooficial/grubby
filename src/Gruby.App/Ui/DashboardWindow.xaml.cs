@@ -579,9 +579,27 @@ public partial class DashboardWindow : Window
             "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux",
             "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat" }, e.Voice, v => e.Voice = v, editable: true);
         Slider(p, "Humor", 0, 10, e.HumorIntensity, v => e.HumorIntensity = (int)Math.Round(v));
+        Slider(p, "Volume of songs, music & sound effects", 0, 100, e.MusicVolume, v => e.MusicVolume = (int)Math.Round(v));
         Combo(p, "Profanity", Enum.GetNames<ProfanityLevel>(), e.Profanity.ToString(), v => e.Profanity = Enum.Parse<ProfanityLevel>(v));
         Text(p, "Your name (optional)", e.UserName ?? "", v => e.UserName = v.Length == 0 ? null : v);
         Text(p, "Language code (blank = follow you)", e.LanguageCode ?? "", v => e.LanguageCode = v.Length == 0 ? null : v);
+
+        p = Section("Custom tools");
+        Hint(p, "Make your own tools: just ask Gruby (\"make a tool that searches my school site for {topic}\"), or drop JSON files in the folder. " +
+                "Kinds: open (a link with {placeholders}), recipe (steps Gruby follows), command (PowerShell, asks you first), http (reads a URL).");
+        var tools = _host.CustomTools.All();
+        Hint(p, tools.Count == 0 ? "No custom tools yet." : "Yours: " + string.Join(", ", tools.Select(t => t.Name)));
+        var openTools = new Button { Content = "Open custom tools folder", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
+        openTools.Click += (_, _) =>
+        {
+            try
+            {
+                _host.CustomTools.WriteExample();
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_host.CustomTools.Folder) { UseShellExecute = true });
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Gruby"); }
+        };
+        p.Children.Add(openTools);
 
         p = Section("Conversation");
         Combo(p, "Chats", new[] { "One ongoing chat (recommended)", "New chat each time" }, e.ChatMode == ChatMode.OneChat ? "One ongoing chat (recommended)" : "New chat each time",

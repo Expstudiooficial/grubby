@@ -66,6 +66,8 @@ public sealed class GrubySettings
 
     // --- Voice & personality bounds --------------------------------------------------------
     public string Voice { get; set; } = "Puck";
+    /// <summary>Volume of songs, music, sound effects and ambience Gruby plays (0-100).</summary>
+    public int MusicVolume { get; set; } = 70;
     public string? LanguageCode { get; set; }
     public PersonaStyle Personality { get; set; } = PersonaStyle.Roast;
     public int HumorIntensity { get; set; } = 8;          // 0..10

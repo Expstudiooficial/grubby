@@ -792,3 +792,174 @@ public class BoardGridTests
         Assert.Null(BoardGrid.CellFraction("hello", 8, 8, false));
     }
 }
+
+public class MusicTests
+{
+    [Fact]
+    public void Song_has_a_melody_that_moves_and_backing_music()
+    {
+        var song = SongMaker.Make("Hey Gruby you're my friend\nWe play games until the end", "pop", seed: 7);
+        Assert.Equal(11, song.Melody.Count);                                  // one sung note per word
+        Assert.True(song.Melody.Select(n => n.Midi).Distinct().Count() >= 3); // up and down, not one tone
+        Assert.InRange(song.Seconds, 5, 40);
+        Assert.Contains(song.Samples, s => Math.Abs(s) > 0.05f);
+        Assert.True(song.Melody.Zip(song.Melody.Skip(1)).All(p => p.Second.StartBeat > p.First.StartBeat));
+    }
+
+    [Fact]
+    public void Singing_uses_the_voice_and_fits_each_word_to_its_note()
+    {
+        var words = new List<string>();
+        float[] Voice(string w) { words.Add(w); return Synth.Beep(150, 0.4); } // a fake "spoken word"
+        var song = SongMaker.Make("la la land", "chill", seed: 3, voice: Voice);
+        Assert.Equal(new[] { "la", "land" }, words);                          // same word rendered once (cached)
+        var shifted = Synth.SingWord(Synth.Beep(150, 0.4), 12, 0.5);
+        Assert.InRange(shifted.Length, (int)(0.49 * Synth.Rate), (int)(0.51 * Synth.Rate));
+    }
+
+    [Fact]
+    public void Instrumental_and_every_style_render()
+    {
+        foreach (var st in SongMaker.Styles)
+        {
+            var jam = SongMaker.Make("", st.Name, instrumentalBars: 2);
+            Assert.Empty(jam.Melody);
+            Assert.Contains(jam.Samples, s => Math.Abs(s) > 0.01f);
+        }
+        Assert.Equal("hype", SongMaker.FindStyle("trap").Name);
+        Assert.Equal("pop", SongMaker.FindStyle("whatever").Name);
+    }
+
+    [Fact]
+    public void Notes_and_effects_and_morse()
+    {
+        var seq = NoteParser.Parse("C4 E4 G4:2 - C4+E4+G4:2 F#3 Bb5:0.5", out var err);
+        Assert.Null(err);
+        Assert.Equal(7, seq!.Count);
+        Assert.Equal(60, seq[0].notes[0]);
+        Assert.Empty(seq[3].notes);
+        Assert.Equal(3, seq[4].notes.Length);
+        Assert.Equal(54, NoteParser.Midi("F#3"));
+        Assert.Null(NoteParser.Parse("C4 X9", out _));
+        foreach (var fx in Synth.EffectNames) Assert.NotNull(Synth.Effect(fx));
+        Assert.Null(Synth.Effect("nope"));
+        Assert.Equal("... --- ...", Synth.MorseCode("SOS"));
+        foreach (var amb in Synth.AmbienceNames) Assert.NotNull(Synth.Ambience(amb, 2));
+        Assert.Equal(2, SongMaker.Syllables("music"));
+    }
+
+    [Fact]
+    public void Wav_file_is_valid()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "gruby-test-" + Guid.NewGuid() + ".wav");
+        var pcm = Synth.ToPcm16(Synth.Beep(440, 0.1));
+        Synth.WriteWav(path, pcm);
+        var b = File.ReadAllBytes(path);
+        File.Delete(path);
+        Assert.Equal("RIFF", System.Text.Encoding.ASCII.GetString(b, 0, 4));
+        Assert.Equal(44 + pcm.Length, b.Length);
+    }
+}
+
+public class CustomToolTests
+{
+    private static Gruby.Core.Tools.ToolContext Ctx() => new()
+    {
+        Caller = Gruby.Core.Tools.ToolCaller.Live, CancellationToken = CancellationToken.None,
+        Permissions = new Gruby.Core.Security.PermissionEngine(() => new Gruby.Core.Config.GrubySettings(), new Gruby.Core.Security.DenyAllConfirmationBroker()),
+    };
+
+    [Fact]
+    public void Validation_catches_bad_tools()
+    {
+        var ok = new Gruby.Core.Tools.CustomToolSpec { Name = "school", Kind = "open", Template = "https://school.example/search?q={topic}", Params = new() { ["topic"] = "what" } };
+        Assert.Null(Gruby.Core.Tools.CustomToolStore.Validate(ok));
+        Assert.NotNull(Gruby.Core.Tools.CustomToolStore.Validate(new() { Name = "Bad Name", Kind = "open", Template = "https://x" }));
+        Assert.NotNull(Gruby.Core.Tools.CustomToolStore.Validate(new() { Name = "x1", Kind = "open", Template = "file:///c:/x" }));
+        Assert.NotNull(Gruby.Core.Tools.CustomToolStore.Validate(new() { Name = "x2", Kind = "recipe", Template = "do {missing}" }));
+        Assert.Null(Gruby.Core.Tools.CustomToolStore.Validate(new() { Name = "song", Kind = "open", Template = "spotify:search:{q}", Params = new() { ["q"] = "song" } }));
+    }
+
+    [Fact]
+    public void Values_are_escaped_so_they_cant_break_out()
+    {
+        var args = new JsonObject { ["q"] = "a&b c", ["name"] = "x'; Remove-Item C:\\ -Recurse; '" };
+        Assert.Equal("https://s/?q=a%26b%20c", Gruby.Core.Tools.CustomToolStore.Fill("https://s/?q={q}", args, Uri.EscapeDataString));
+        var cmd = Gruby.Core.Tools.CustomToolStore.Fill("Write-Output {name}", args, Gruby.Core.Tools.CustomToolStore.PsQuote);
+        Assert.Equal("Write-Output 'x''; Remove-Item C:\\ -Recurse; '''", cmd); // one quoted string, nothing runs
+    }
+
+    [Fact]
+    public async Task Create_list_run_recipe_and_delete()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "gruby-tools-" + Guid.NewGuid());
+        var store = new Gruby.Core.Tools.CustomToolStore(dir);
+        var desktop = new DesktopContext { Lease = new Gruby.Core.Desktop.DesktopLease(), Settings = () => new Gruby.Core.Config.GrubySettings() };
+        var tool = Gruby.Core.Tools.CustomToolsTool.Create(new() { Store = store, Desktop = desktop, Settings = () => new Gruby.Core.Config.GrubySettings() });
+        var made = await tool.Handler(new JsonObject
+        {
+            ["action"] = "create", ["name"] = "morning", ["kind"] = "recipe", ["description"] = "Morning routine",
+            ["template"] = "Open {site}, then play lofi", ["params"] = "{\"site\":\"news site\"}",
+        }, Ctx());
+        Assert.True(made.Ok, made.Error);
+        Assert.Contains("morning", (await tool.Handler(new JsonObject { ["action"] = "list" }, Ctx())).Data["tools"]!.GetValue<string>());
+        var run = await tool.Handler(new JsonObject { ["action"] = "run", ["name"] = "morning", ["args"] = "{\"site\":\"bbc.com\"}" }, Ctx());
+        Assert.Equal("Open bbc.com, then play lofi", run.Data["recipe"]!.GetValue<string>());
+        Assert.False((await tool.Handler(new JsonObject { ["action"] = "run", ["name"] = "morning" }, Ctx())).Ok); // missing param
+        // creating a command tool needs the user's OK (denied here)
+        var cmd = await tool.Handler(new JsonObject { ["action"] = "create", ["name"] = "wipe", ["kind"] = "command", ["template"] = "Remove-Item x", ["params"] = "{}" }, Ctx());
+        Assert.False(cmd.Ok);
+        Assert.Null(store.Find("wipe"));
+        Directory.Delete(dir, true);
+    }
+}
+
+public class HandyToolTests
+{
+    [Fact]
+    public void Tidy_sorts_by_type_and_skips_fresh_and_partial_files()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "gruby-tidy-" + Guid.NewGuid());
+        Directory.CreateDirectory(dir);
+        foreach (var f in new[] { "a.jpg", "b.pdf", "c.zip", "setup.exe", "song.mp3", "weird.xyz", "half.crdownload", ".hidden" })
+        {
+            var p = Path.Combine(dir, f);
+            File.WriteAllText(p, "x");
+            File.SetLastWriteTime(p, DateTime.Now.AddHours(-1));
+        }
+        File.WriteAllText(Path.Combine(dir, "justnow.png"), "x");
+        var plan = Tidy.Plan(dir, DateTime.Now).ToDictionary(x => Path.GetFileName(x.from), x => x.category);
+        Assert.Equal("Images", plan["a.jpg"]);
+        Assert.Equal("Documents", plan["b.pdf"]);
+        Assert.Equal("Installers", plan["setup.exe"]);
+        Assert.Equal("Other", plan["weird.xyz"]);
+        Assert.False(plan.ContainsKey("half.crdownload"));
+        Assert.False(plan.ContainsKey(".hidden"));
+        Assert.False(plan.ContainsKey("justnow.png"));
+        File.WriteAllText(Path.Combine(dir, "a (copy).jpg"), "x");
+        Assert.EndsWith("a (2).jpg", Tidy.FreeName(Path.Combine(dir, "a.jpg")));
+        Directory.Delete(dir, true);
+    }
+
+    [Fact]
+    public void Color_names()
+    {
+        Assert.Equal("white", ColorNames.Nearest(250, 250, 250));
+        Assert.Equal("black", ColorNames.Nearest(5, 5, 5));
+        Assert.Equal("red", ColorNames.Nearest(230, 25, 50));
+    }
+}
+
+public class MelodyShapeTests
+{
+    [Fact]
+    public void Melody_never_gets_stuck_on_one_note()
+    {
+        for (int seed = 1; seed < 40; seed++)
+        {
+            var song = SongMaker.Make("Hey Gruby you're my friend\nWe play chess until the end\nRoast me hard and make me grin\nOne more game and I will win", "pop", seed: seed);
+            var m = song.Melody.Select(n => n.Midi).ToList();
+            for (int i = 2; i < m.Count; i++) Assert.False(m[i] == m[i - 1] && m[i] == m[i - 2], $"seed {seed}: three same notes at {i}");
+        }
+    }
+}

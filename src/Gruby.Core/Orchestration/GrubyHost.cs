@@ -36,6 +36,8 @@ public sealed class PlatformServices
     public IClipboard? Clipboard { get; init; }
     public IAgentCursor? Cursor { get; init; }
     public IPcExtras? Extras { get; init; }
+    public IVoiceRenderer? SingingVoice { get; init; }
+    public ISoundPlayer? SoundPlayer { get; init; }
     /// <summary>Build-time embedded key (optional). The user's own key in the secret store always wins.</summary>
     public Func<string?> EmbeddedApiKey { get; init; } = () => null;
     public Func<ILiveTransport>? LiveTransportFactory { get; init; }
@@ -53,6 +55,8 @@ public sealed class GrubyHost : IAsyncDisposable
 
     public AppPaths Paths { get; }
     public SettingsStore Settings { get; }
+    /// <summary>The user's own tools (JSON files in the custom-tools folder).</summary>
+    public CustomToolStore CustomTools { get; private set; } = null!;
     public GrubyDatabase Database { get; }
     public MemoryStore Memory { get; }
     public TaskManager Tasks { get; }
@@ -142,6 +146,10 @@ public sealed class GrubyHost : IAsyncDisposable
             Notify = text => Brain?.Notify(text, NoticeKind.Reminder),
         }));
         Tools.RegisterAll(DesktopTools.Create(Desktop));
+        Tools.RegisterAll(HandyTools.Create(new HandyTools.Deps { Desktop = Desktop, Extras = platform.Extras, Http = _http, Settings = () => Settings.Current }));
+        CustomTools = new CustomToolStore(Path.Combine(paths.RoamingDir, "custom-tools"));
+        try { CustomTools.WriteExample(); } catch (IOException) { }
+        Tools.Register(CustomToolsTool.Create(new CustomToolsTool.Deps { Store = CustomTools, Desktop = Desktop, Http = _http, Settings = () => Settings.Current }));
         Tools.Register(DesktopTools.DateTimeTool());
         Tools.RegisterAll(WorkerAgent.ControlTools());
 
@@ -162,6 +170,12 @@ public sealed class GrubyHost : IAsyncDisposable
             SummarizeAsync);
         Brain.AttachSpeakerEvents();
         Tools.Register(Brain.Missions.CreateTool());
+        Tools.RegisterAll(FunTools.Create(new FunTools.Deps
+        {
+            Speaker = platform.Speaker, Player = platform.SoundPlayer, Voice = platform.SingingVoice, Settings = () => Settings.Current,
+            ConversationActive = () => Brain.IsActive,
+            SongsFolder = () => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic) is { Length: > 0 } music ? music : paths.RoamingDir, "Gruby Songs"),
+        }));
         // Hands-on toggled mid-conversation: tell Gruby right away (his instructions were written when the chat started).
         bool handsOn = Settings.Current.HandsOn;
         Settings.Changed += s =>

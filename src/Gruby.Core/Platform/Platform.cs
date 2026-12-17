@@ -169,8 +169,24 @@ public static class TypedCheck
 }
 
 /// <summary>Extra Windows features for the pc_info / pc_control tools. Every member may return null/false when unsupported.</summary>
+/// <summary>Renders speech to 24 kHz mono samples (used to make Gruby sing).</summary>
+public interface IVoiceRenderer
+{
+    float[]? Render(string text);
+}
+
+/// <summary>A second audio player, separate from Gruby's voice: long or looping sounds (ambience, metronome).</summary>
+public interface ISoundPlayer
+{
+    void Play(byte[] pcm24kMono, bool loop);
+    void Stop();
+    bool IsPlaying { get; }
+}
+
 public interface IPcExtras
 {
+    /// <summary>Color of one screen pixel (physical coordinates), or null.</summary>
+    (byte r, byte g, byte b)? PixelAt(int x, int y) => null;
     int? GetBrightness();
     bool SetBrightness(int percent);
     /// <summary>true = dark, false = light, null = unknown.</summary>
