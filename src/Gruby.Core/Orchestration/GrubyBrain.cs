@@ -53,6 +53,10 @@ public sealed class GrubyBrain : IAsyncDisposable
     private readonly ConcurrentDictionary<string, AgentTaskStatus> _notifiedTaskStatus = new();
     private readonly ConcurrentQueue<string> _queuedEvents = new();
     private readonly StringBuilder _userTurn = new();
+    private string _lastUserSaid = "";
+
+    /// <summary>What the user is saying now, or said last (e.g. to check a tool call matches what they asked for).</summary>
+    public string RecentUserText { get { lock (_turnLock) { var cur = _userTurn.ToString().Trim(); return cur.Length > 0 ? cur : _lastUserSaid; } } }
     private readonly StringBuilder _grubyTurn = new();
     private readonly object _turnLock = new();
     private readonly SemaphoreSlim _activationLock = new(1, 1);
@@ -855,7 +859,7 @@ public sealed class GrubyBrain : IAsyncDisposable
         if (u.Length > 0 && Missions.Current is not null && MissionRunner.IsStop(u)) Missions.End("you said stop");
         // Safety net: he said "sure / one sec / take your time" to a PC request but called no tool, so nothing happened.
         int calls = Interlocked.Exchange(ref _turnToolCalls, 0);
-        if (u.Length > 0) _lastUserAsk = u;
+        if (u.Length > 0) { _lastUserAsk = u; _lastUserSaid = u; }
         if (g.Length > 0 && _lastUserAsk is { } ask && _settings().AllowDesktopControl && ActionNudge.ShouldNudge(ask, g, calls) && !_nudgedFor.Equals(ask))
         {
             _nudgedFor = ask;

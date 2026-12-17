@@ -30,7 +30,18 @@ public static class FunTools
         public Action<bool>? MuteGruby { get; init; }
         /// <summary>Hand Gruby a system event in the running conversation.</summary>
         public Action<string>? TellGruby { get; init; }
+        /// <summary>What the user said last: songs only start when they actually asked for one.</summary>
+        public Func<string?>? RecentUserText { get; init; }
     }
+
+    private static readonly Regex SongAsk = new(
+        @"\b(sing|sings|singing|singer|sang|sung|songs?|rap|raps|rapping|rapper|jingle\w*|lullab\w*|melod\w*|tunes?|verses?|chorus|anthem\w*|serenad\w*|karaoke|ditty|lyrics?|" +
+        @"spiev\w*|spev\w*|zaspiev\w*|piese\w*|piesn\w*|pesni\w*|pesnick\w*|zpív\w*|zpiv\w*|píse\w*|písn\w*|canta\w*|canci\w*|canção|chant\w*|chanson\w*|" +
+        @"śpiew\w*|piosenk\w*|canzon\w*|спой\w*|песн\w*|песен\w*|петь|piosnk\w*)\b|🎵|🎶|🎤",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>Did the user ask for a song? (Unknown/empty transcript counts as yes, so a missing transcript never blocks it.)</summary>
+    public static bool AskedForSong(string? userText) => string.IsNullOrWhiteSpace(userText) || SongAsk.IsMatch(userText);
 
     /// <summary>
     /// One song made from Gruby's own voice: record his (muted) read-through, cut it into words, autotune it onto the melody
@@ -220,7 +231,7 @@ public static class FunTools
                 "Make and play a song with a real backing band (guitar/keys, bass, drums), made on this PC. By default it's sung with " +
                 "YOUR voice: you read the lyrics once (recorded quietly, the user doesn't hear it), it's autotuned onto the melody in the " +
                 "background, then you introduce it and it plays. voice=robot uses an autotuned robot singer instead. Saved as a .wav in " +
-                "Music\\Gruby Songs. ALWAYS use this when asked to sing; never just sing in your normal voice. " +
+                "Music\\Gruby Songs. ONLY when the user explicitly asks for a song / to sing / a rap or jingle; NEVER for normal requests. " +
                 "Use for songs, jingles, birthday songs, diss tracks, lullabies, raps. Write the lyrics yourself unless the user gives them: " +
                 "4-8 short rhyming lines with a hook. Styles: " + styleList + ".",
             Parameters = Schema.Object()
@@ -234,6 +245,9 @@ public static class FunTools
             Timeout = TimeSpan.FromSeconds(90),
             Handler = async (a, ctx) =>
             {
+                if (ctx.Caller.Id == ToolCaller.Live.Id && !AskedForSong(p.RecentUserText?.Invoke()))
+                    return ToolResult.Fail("Not started: the user didn't ask for a song. Do what they actually asked, in a normal answer: " +
+                                           "no singing, no rhyming.");
                 var lyrics = a.Str("lyrics").Trim();
                 if (lyrics.Length == 0) return ToolResult.Fail("Give the lyrics (write them yourself if the user didn't).");
                 if (lyrics.Length > 1200) lyrics = lyrics[..1200];

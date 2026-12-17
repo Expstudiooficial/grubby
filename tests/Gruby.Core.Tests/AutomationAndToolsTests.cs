@@ -1143,3 +1143,38 @@ public class SingerTests
         Assert.Equal(0, Gruby.Core.Audio.Singer.OctaveShift(0, new[] { 60 }));
     }
 }
+
+public class SongOnlyWhenAskedTests
+{
+    [Theory]
+    [InlineData("sing me a song about pizza", true)]
+    [InlineData("make a rap about my cat", true)]
+    [InlineData("can you do a birthday jingle", true)]
+    [InlineData("zaspievaj mi pesničku", true)]
+    [InlineData("", true)]                                   // no transcript: don't block
+    [InlineData("open spotify and play avicii", false)]
+    [InlineData("what's the weather in Bratislava", false)]
+    [InlineData("click the single player button", false)]
+    [InlineData("wrap this text in quotes", false)]
+    [InlineData("make me some pies recipe", false)]
+    public void Songs_only_when_asked(string said, bool ok) =>
+        Assert.Equal(ok, Gruby.Core.Tools.BuiltIn.FunTools.AskedForSong(said));
+
+    [Fact]
+    public async Task Sing_refuses_a_normal_request()
+    {
+        var deps = new Gruby.Core.Tools.BuiltIn.FunTools.Deps
+        {
+            Settings = () => new Gruby.Core.Config.GrubySettings(), SongsFolder = () => Path.GetTempPath(),
+            RecentUserText = () => "open my downloads folder",
+        };
+        var sing = Gruby.Core.Tools.BuiltIn.FunTools.Create(deps).First(t => t.Name == "sing");
+        var r = await sing.Handler(new JsonObject { ["lyrics"] = "Downloads are here\nnothing to fear" }, new Gruby.Core.Tools.ToolContext
+        {
+            Caller = Gruby.Core.Tools.ToolCaller.Live, CancellationToken = CancellationToken.None,
+            Permissions = new Gruby.Core.Security.PermissionEngine(() => new Gruby.Core.Config.GrubySettings(), new Gruby.Core.Security.DenyAllConfirmationBroker()),
+        });
+        Assert.False(r.Ok);
+        Assert.Contains("didn't ask for a song", r.Error);
+    }
+}

@@ -56,7 +56,7 @@ public partial class DashboardWindow
         _toolsCts?.Cancel();
         _toolsCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         SetToolsStatus(busy);
-        var r = await _host.Tools.InvokeAsync(name, args, ToolCaller.Live, _toolsCts.Token);
+        var r = await _host.Tools.InvokeAsync(name, args, new ToolCaller("dashboard", ToolAudience.Live), _toolsCts.Token);
         if (!r.Ok) { SetToolsStatus("⚠ " + r.Error); return; }
         var d = r.Data;
         string? saved = d?["saved_to"]?.ToString() ?? d?["saving_to"]?.ToString();
