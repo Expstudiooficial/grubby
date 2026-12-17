@@ -92,6 +92,8 @@ public interface IAgentCursor
     /// <summary>Short caption next to the cursor ("Scrolling", "Typing…").</summary>
     void Say(string? caption);
     void Hide();
+    /// <summary>Animation pace: 1 = normal, &gt;1 = slower, showier glides (hands-on mode).</summary>
+    void SetPace(double factor) { }
 }
 
 public interface IWindowManager

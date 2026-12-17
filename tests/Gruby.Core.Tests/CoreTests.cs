@@ -147,7 +147,7 @@ public class WakeEngineTests
     }
 
     [Fact]
-    public void Os_recognizer_alone_needs_high_confidence_once_voice_is_trained()
+    public void Os_recognizer_only_counts_when_the_trained_voice_model_agrees()
     {
         var dir = Path.Combine(Path.GetTempPath(), "gruby-wake-test-" + Guid.NewGuid().ToString("N"));
         try
@@ -162,6 +162,12 @@ public class WakeEngineTests
             Assert.True(own.Train(new[] { Glide(200, 420, 0.60, seed: 1), Glide(205, 410, 0.65, seed: 2) }).ok);
             os.Fire(0.6);
             Assert.Equal(1, hits); // trained: a so-so OS guess no longer wakes Gruby
+            os.Fire(0.9);
+            Assert.Equal(1, hits); // even a "high confidence" OS guess alone doesn't: that's what fired on normal words
+            own.LastNearMatch = DateTimeOffset.Now; // Gruby's own engine heard something close at the same moment
+            os.Fire(0.9);
+            Assert.Equal(2, hits);
+            own.LastNearMatch = DateTimeOffset.Now - TimeSpan.FromSeconds(5);
             os.Fire(0.9);
             Assert.Equal(2, hits);
         }

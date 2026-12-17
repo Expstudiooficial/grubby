@@ -518,3 +518,65 @@ public class ScreenVideoPolicyTests
         Assert.Empty(Gruby.Core.Orchestration.VideoPolicy.PreRoll(new List<(DateTimeOffset, bool)>(), now));
     }
 }
+
+public class WakeNoiseTests
+{
+    private static byte[] Noise(double seconds, int seed, Func<int, double> gainAt)
+    {
+        var rnd = new Random(seed);
+        int n = (int)(16000 * seconds);
+        var pcm = new byte[n * 2];
+        for (int i = 0; i < n; i++)
+        {
+            double v = (rnd.NextDouble() - 0.5) * 0.004 + (rnd.NextDouble() - 0.5) * gainAt(i);
+            short s = (short)Math.Clamp(v * 32767, short.MinValue, short.MaxValue);
+            pcm[i * 2] = (byte)s; pcm[i * 2 + 1] = (byte)(s >> 8);
+        }
+        return pcm;
+    }
+
+    private static byte[] Glide(double f0, double f1, double seconds, int seed)
+    {
+        var rnd = new Random(seed);
+        int pad = 4000, n = (int)(16000 * seconds);
+        var pcm = new byte[(pad * 2 + n) * 2];
+        double phase = 0;
+        for (int i = 0; i < pad * 2 + n; i++)
+        {
+            double v = (rnd.NextDouble() - 0.5) * 0.004;
+            int j = i - pad;
+            if (j >= 0 && j < n)
+            {
+                double t = (double)j / n, f = f0 + (f1 - f0) * t;
+                phase += 2 * Math.PI * f / 16000;
+                double env = Math.Sin(Math.PI * t) * (0.6 + 0.4 * Math.Abs(Math.Sin(Math.PI * 2 * t)));
+                v += 0.3 * env * (Math.Sin(phase) + 0.5 * Math.Sin(2 * phase) + 0.25 * Math.Sin(3 * phase));
+            }
+            short s = (short)Math.Clamp(v * 32767, short.MinValue, short.MaxValue);
+            pcm[i * 2] = (byte)s; pcm[i * 2 + 1] = (byte)(s >> 8);
+        }
+        return pcm;
+    }
+
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(0.9)]
+    public void Silence_and_keyboard_clicks_never_wake_him(double sensitivity)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "gruby-wake-noise-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var d = new TemplateWakeWordDetector(dir) { Sensitivity = sensitivity };
+            Assert.True(d.Train(new[] { Glide(200, 420, 0.60, 1), Glide(205, 410, 0.65, 2), Glide(195, 430, 0.58, 3) }).ok);
+            int hits = 0;
+            d.WakeWordDetected += _ => hits++;
+            d.Start();
+            void Play(byte[] a) { for (int i = 0; i + 640 <= a.Length; i += 640) d.Feed(a[i..(i + 640)]); }
+            Play(Noise(20, 7, _ => 0));                                         // a quiet room
+            Play(Noise(20, 8, i => i % 4800 < 480 ? 0.6 : 0));                  // typing: 30 ms clicks, ~3 per second
+            Play(Noise(10, 9, i => i % 16000 < 2400 ? 0.3 : 0));               // 150 ms thumps once a second
+            Assert.Equal(0, hits);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+}

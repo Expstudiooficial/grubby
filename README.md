@@ -29,7 +29,7 @@ To open the dashboard later (chat, automations, memory, usage, activity log and 
 
 Want Gruby ready whenever your PC is? Turn on **Settings → Startup → Start Gruby automatically when Windows starts**. It starts quietly in the tray, listening for "Hey Gruby".
 
-Want to **watch Gruby work**? Turn on **Settings → Permissions & privacy → Hands-on mode**. He then uses the real mouse and keyboard like a person: the pointer glides over and clicks, he types key by key, and he opens apps and websites by hand. It's slower but much more fun to watch. Off by default.
+Want to **watch Gruby work**? Turn on **Settings → Permissions & privacy → Hands-on mode**. His own purple cursor then glides slowly to everything he clicks and shows what he types, key by key, while he works through the app like a person would. Your own mouse and keyboard stay yours the whole time. It's slower but much more fun to watch. Off by default.
 
 Don't want Gruby working in the background? Turn off **Settings → Permissions & privacy → Work in the background**. It will then bring the app forward for each action and give your window back afterwards.
 
@@ -45,7 +45,7 @@ Don't want Gruby working in the background? Turn off **Settings → Permissions 
 Gruby keeps the conversation going with a rolling summary instead of re-sending the whole history. That keeps each voice turn to about 4–5k tokens, well inside the free tier (65K tokens/min for `gemini-4-live`). It only sends your mic audio while you speak, and only changed screen frames (about 250 tokens each). The **Usage** tab shows live token meters.
 
 ## Troubleshooting
-- **Gruby wakes up when nobody called him:** just ignore him. If nobody talks to him within about 12 seconds after a wake, he learns that sound and ignores it next time (up to 20 sounds; retraining your voice clears them).
+- **Gruby wakes up when nobody called him:** once you've taught him your voice, Windows' recognizer can't wake him on its own anymore, and clicks or short noises are ignored. If it still happens, just ignore him. If nobody talks to him within about 12 seconds after a wake, he learns that sound and ignores it next time (up to 20 sounds; retraining your voice clears them).
 - **"Hey Gruby" does nothing:** open Settings → Wake word → **Teach Gruby my voice** and use the *Test it* button. If it misses, raise *Wake sensitivity*. **Ctrl+Alt+G** always works. Optionally, Windows' own recognizer can listen too, if you install the speech pack (**PowerShell as Administrator**, then restart Gruby):
   ```powershell
   Add-WindowsCapability -Online -Name Language.Speech~~~en-US~0.0.1.0

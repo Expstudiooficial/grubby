@@ -250,6 +250,9 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
     public int NegativeCount { get { lock (_lock) return _negatives.Count; } }
 
     public event Action<double>? WakeWordDetected;
+    /// <summary>When the own engine last heard something close to the user's "Hey Gruby" (a hit or a near miss).
+    /// An OS recognizer's hit only counts if this engine heard something like it at the same moment.</summary>
+    public DateTimeOffset LastNearMatch { get; internal set; } = DateTimeOffset.MinValue;
     /// <summary>Live match quality 0..1 (1 = perfect) for the training UI's test meter.</summary>
     public event Action<double>? Score;
     public bool IsAvailable { get { lock (_lock) return _templates.Count >= 2; } }
@@ -280,7 +283,7 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
     {
         float floor = c.Genuine * 1.1f;
         if (c.Impostor <= floor * 1.05f) return floor; // samples barely separable from impostors: stay strict
-        return floor + (c.Impostor - floor) * (float)(0.16 + 0.38 * Math.Clamp(sensitivity, 0, 1));
+        return floor + (c.Impostor - floor) * (float)(0.14 + 0.36 * Math.Clamp(sensitivity, 0, 1));
     }
 
     /// <summary>Builds the calibration from the trimmed training clips' features.</summary>
@@ -323,7 +326,7 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
     private bool StandsOut(float best, double sensitivity)
     {
         float[] r;
-        lock (_lock) { if (_recent.Count < 120) return true; r = _recent.ToArray(); }
+        lock (_lock) { if (_recent.Count < 60) return true; r = _recent.ToArray(); }
         Array.Sort(r);
         double q = 0.005 + 0.02 * Math.Clamp(sensitivity, 0, 1);
         return best < r[(int)(r.Length * q)];
@@ -358,7 +361,8 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
             int take = Math.Min(_buf.Count, (int)(maxT * 1.8) + 5);
             var tail = _buf.Skip(_buf.Count - take).ToList();
             float gate = _noise + 1.0f;
-            if (tail.Count(f => f.e > gate) < 10) return;
+            int minT = _templates.Min(t => t.Length);
+            if (tail.Count(f => f.e > gate) < Math.Max(12, (int)(minT * 0.55))) return; // a click, cough or blip isn't "Hey Gruby"
             window = MfccExtractor.Features(tail.Select(f => f.c).ToList(), tail.Select(f => f.e).ToList(), t => tail[t].e > gate);
             speechFrom = tail.FindIndex(f => f.e > gate);
             templates = _templates;
@@ -369,7 +373,8 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
         var thr = ThresholdFor(Calib, sens);
         try { Score?.Invoke(Math.Clamp(1 - (best - thr * 0.5) / thr, 0, 1)); } catch { }
         // More than one of the user's samples must agree (a random word can resemble one recording by chance).
-        bool agree = scores.Length < 2 || scores[1] < thr * 1.25f;
+        bool agree = scores.Length < 2 || scores[1] < thr * 1.15f;
+        if (best < thr * 1.2f) LastNearMatch = DateTimeOffset.Now;
         if (best < thr && agree && LooksLikeFalseWake(window, best))
         {
             lock (_lock) { _cooldownFrames = 120; _buf.Clear(); } // that sound again: ignore the rest of it
@@ -499,15 +504,30 @@ public sealed class CompositeWakeWordDetector : IWakeWordDetector
             bool primary = i == 0;
             _all[i].WakeWordDetected += c =>
             {
-                if (!primary && _all[0].IsAvailable && c < OsAloneMinConfidence)
-                {
-                    Log.Debug("wake", $"OS recognizer hit ({c:0.00}) ignored: your trained voice model didn't hear “Hey Gruby”");
-                    return;
-                }
+                if (!primary && !AcceptOsHit(c)) return;
                 WakeWordDetected?.Invoke(c);
             };
         }
     }
+
+    /// <summary>
+    /// Windows' recognizers map almost any speech onto their only phrase, often with "high" confidence. Once the user trained
+    /// their voice, an OS hit only counts when Gruby's own engine heard something close to "Hey Gruby" at the same moment.
+    /// Untrained, the OS recognizer's own sensitivity threshold decides.
+    /// </summary>
+    internal bool AcceptOsHit(double confidence)
+    {
+        if (_all[0] is TemplateWakeWordDetector own && own.IsAvailable)
+        {
+            bool corroborated = DateTimeOffset.Now - own.LastNearMatch < CorroborationWindow;
+            if (!corroborated) Log.Debug("wake", $"OS recognizer hit ({confidence:0.00}) ignored: your trained voice model didn't hear “Hey Gruby”");
+            return corroborated && confidence >= 0.5;
+        }
+        return true; // no trained voice yet: the OS recognizer (gated by its own sensitivity threshold) is all we have
+    }
+
+    public static readonly TimeSpan CorroborationWindow = TimeSpan.FromSeconds(1.5);
+
     public IReadOnlyList<IWakeWordDetector> Detectors => _all;
     public bool IsAvailable => _all.Any(d => d.IsAvailable);
     public string? UnavailableReason => IsAvailable ? null : string.Join(" ", _all.Select(d => d.UnavailableReason).Distinct());

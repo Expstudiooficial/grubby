@@ -123,12 +123,12 @@ public static class GrubyPersona
                           "If unsure which language the user used, keep the language of the conversation so far. Switch only when the user clearly speaks " +
                           "another language for a whole sentence or asks you to.");
         if (s.HandsOn && s.AllowDesktopControl)
-            sb.AppendLine("- HANDS-ON MODE (the user turned it on because they like watching you work): do things visibly, the way a person " +
-                          "would. Open apps with the Start menu (keyboard press win, type the name, enter) or by clicking; open websites by " +
-                          "clicking the browser's address bar (or ctrl+l), typing the address and pressing enter; click buttons with " +
-                          "mouse(text=...) or by position; type with keyboard. Prefer these over app(open), element(invoke) and other " +
-                          "invisible shortcuts (fine as a fallback if the visible way fails). Your real pointer moves on their screen, so " +
-                          "a short playful line about what you're doing is welcome.");
+            sb.AppendLine("- HANDS-ON MODE (the user turned it on because they like watching you work): your own ghost cursor glides " +
+                          "slowly and visibly to everything you click and captions what you type, while the user keeps their own " +
+                          "mouse and keyboard. So work through the visible UI like a person would: click buttons and links with " +
+                          "mouse(text=...) or by position, click into fields and type with keyboard, use menus. Prefer that over " +
+                          "element(invoke) and other invisible shortcuts (fine as a fallback). Opening an app or site with app(open) is " +
+                          "fine. A short playful line about what you're doing is welcome; they're watching.");
         sb.AppendLine();
         sb.AppendLine($"CONTEXT\n- Now: {now:dddd d MMMM yyyy, HH:mm} ({TimeZoneInfo.Local.StandardName}).");
         sb.AppendLine($"- Computer: {Environment.OSVersion.VersionString}, user folder {Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)}.");

@@ -27,6 +27,8 @@ public sealed class GhostCursor : IAgentCursor
     private CancellationTokenSource? _hideCts;
 
     public GhostCursor(Dispatcher ui) => _ui = ui;
+    private double _pace = 1;
+    public void SetPace(double factor) => _pace = Math.Clamp(factor, 0.5, 4);
 
     public async Task MoveToAsync(int x, int y, CancellationToken ct)
     {
@@ -35,6 +37,7 @@ public sealed class GhostCursor : IAgentCursor
         {
             CancelHide();
             _win ??= new GhostCursorWindow();
+            _win.Pace = _pace;
             _win.GlideTo(x, y, done);
         });
         using (ct.Register(() => done.TrySetResult())) await done.Task.ConfigureAwait(false);
@@ -55,7 +58,7 @@ public sealed class GhostCursor : IAgentCursor
         {
             CancelHide();
             var cts = _hideCts = new CancellationTokenSource();
-            Task.Delay(2600, cts.Token).ContinueWith(t => { if (!t.IsCanceled) Hide(); }, TaskScheduler.Default);
+            Task.Delay(_pace > 1 ? 6000 : 2600, cts.Token).ContinueWith(t => { if (!t.IsCanceled) Hide(); }, TaskScheduler.Default);
         });
     }
 }
@@ -136,6 +139,8 @@ internal sealed class GhostCursorWindow : Window
         CompositionTarget.Rendering += OnFrame;
     }
 
+    public double Pace { get; set; } = 1;
+
     public void GlideTo(int x, int y, TaskCompletionSource arrival)
     {
         _arrival?.TrySetResult();
@@ -151,7 +156,7 @@ internal sealed class GhostCursorWindow : Window
         }
         _fromX = _x; _fromY = _y; _toX = x; _toY = y;
         var dist = Math.Sqrt((_toX - _fromX) * (_toX - _fromX) + (_toY - _fromY) * (_toY - _fromY));
-        _duration = TimeSpan.FromMilliseconds(Math.Clamp(160 + dist * 0.28, 180, 560));
+        _duration = TimeSpan.FromMilliseconds(Math.Clamp(160 + dist * 0.28, 180, 560) * Pace);
         _start = DateTime.UtcNow;
         _animating = true;
         if (dist < 2) Arrive();
