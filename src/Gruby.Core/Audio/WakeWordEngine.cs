@@ -241,6 +241,13 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
     private int _sinceEval;
     private float _noise = -9;
     private int _cooldownFrames; // audio frames (10 ms) to ignore after a wake
+    /// <summary>Sounds that woke Gruby by mistake (reported false wakes): a match much closer to one of these than to the
+    /// user's samples is ignored. Persisted, capped, cleared on retraining.</summary>
+    private List<float[][]> _negatives = new();
+    private float[][]? _lastHit;
+    private float _lastHitBest;
+    public const int MaxNegatives = 20;
+    public int NegativeCount { get { lock (_lock) return _negatives.Count; } }
 
     public event Action<double>? WakeWordDetected;
     /// <summary>Live match quality 0..1 (1 = perfect) for the training UI's test meter.</summary>
@@ -273,7 +280,7 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
     {
         float floor = c.Genuine * 1.1f;
         if (c.Impostor <= floor * 1.05f) return floor; // samples barely separable from impostors: stay strict
-        return floor + (c.Impostor - floor) * (float)(0.20 + 0.40 * Math.Clamp(sensitivity, 0, 1));
+        return floor + (c.Impostor - floor) * (float)(0.16 + 0.38 * Math.Clamp(sensitivity, 0, 1));
     }
 
     /// <summary>Builds the calibration from the trimmed training clips' features.</summary>
@@ -331,7 +338,7 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
 
     public void Feed(byte[] pcm16k)
     {
-        List<float[][]> templates; float[][]? window = null;
+        List<float[][]> templates; float[][]? window = null; int speechFrom = 0;
         lock (_lock)
         {
             if (!_running || _templates.Count == 0) return;
@@ -353,6 +360,7 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
             float gate = _noise + 1.0f;
             if (tail.Count(f => f.e > gate) < 10) return;
             window = MfccExtractor.Features(tail.Select(f => f.c).ToList(), tail.Select(f => f.e).ToList(), t => tail[t].e > gate);
+            speechFrom = tail.FindIndex(f => f.e > gate);
             templates = _templates;
         }
         var scores = templates.Select(t => Dtw.EndingAtLast(t, window)).OrderBy(v => v).ToArray();
@@ -362,9 +370,15 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
         try { Score?.Invoke(Math.Clamp(1 - (best - thr * 0.5) / thr, 0, 1)); } catch { }
         // More than one of the user's samples must agree (a random word can resemble one recording by chance).
         bool agree = scores.Length < 2 || scores[1] < thr * 1.25f;
+        if (best < thr && agree && LooksLikeFalseWake(window, best))
+        {
+            lock (_lock) { _cooldownFrames = 120; _buf.Clear(); } // that sound again: ignore the rest of it
+            return;
+        }
         if (best < thr && agree && StandsOut(best, sens))
         {
-            lock (_lock) { _cooldownFrames = 200; _buf.Clear(); }
+            // remember just the spoken part, so a reported false wake can be recognized again later (like a template)
+            lock (_lock) { _cooldownFrames = 200; _buf.Clear(); _lastHit = window[Math.Max(0, speechFrom)..]; _lastHitBest = best; }
             Log.Info("wake", $"Wake word (own engine) distance {best:0.00} < {thr:0.00}");
             WakeWordDetected?.Invoke(Math.Clamp(1 - best / (thr * 2), 0.5, 1));
             return;
@@ -378,6 +392,49 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
         if (best < thr) Log.Debug("wake", $"Near-miss ignored: distance {best:0.00} (agree={agree}), sounds like everyday speech");
     }
 
+    /// <summary>True when the window is clearly closer to a sound that woke Gruby by mistake than to the user's samples.</summary>
+    internal bool LooksLikeFalseWake(float[][] window, float best)
+    {
+        List<float[][]> negs;
+        lock (_lock) negs = _negatives;
+        foreach (var n in negs)
+        {
+            var d = Dtw.EndingAtLast(n, window);
+            if (d == float.MaxValue) continue;
+            if (d < best * 0.85f)
+            {
+                Log.Debug("wake", $"Match ignored: sounds like an earlier false wake ({d:0.00} vs {best:0.00})");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void ReportFalseWake()
+    {
+        float[][]? hit;
+        List<float[][]> snapshot;
+        lock (_lock)
+        {
+            hit = _lastHit; _lastHit = null;
+            if (hit is null) return;
+            // A near-perfect match is almost certainly the user really saying it (then going quiet): never learn that as "wrong".
+            if (_lastHitBest <= _cal.Genuine * 1.1f) { Log.Debug("wake", "Not learning a false wake from a near-perfect match"); return; }
+            _negatives = _negatives.Append(hit).TakeLast(MaxNegatives).ToList();
+            snapshot = _negatives;
+        }
+        Log.Info("wake", $"Learned from a false wake ({snapshot.Count} remembered)");
+        try
+        {
+            Directory.CreateDirectory(_dir);
+            File.WriteAllText(Path.Combine(_dir, "negatives.json"), JsonSerializer.Serialize(snapshot));
+        }
+        catch (Exception ex) { Log.Warn("wake", "Couldn't save false-wake sample: " + ex.Message); }
+    }
+
+    /// <summary>Test hook: remember a sound as a false wake directly.</summary>
+    internal void AddNegative(float[][] window) { lock (_lock) _negatives = _negatives.Append(window).TakeLast(MaxNegatives).ToList(); }
+
     // ------------------------------------------------------------------ training
 
     /// <summary>Replace the voice samples with new recordings (16 kHz PCM16). Returns a human-readable verdict.</summary>
@@ -390,9 +447,10 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
         var cal = Calibrate(feats);
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir, "sample*.pcm")) File.Delete(f);
+        try { File.Delete(Path.Combine(_dir, "negatives.json")); } catch { }
         for (int i = 0; i < samples.Count; i++) File.WriteAllBytes(Path.Combine(_dir, $"sample{i}.pcm"), samples[i]);
         File.WriteAllText(Path.Combine(_dir, "wake.json"), JsonSerializer.Serialize(new { genuine = cal.Genuine, impostor = cal.Impostor, created = DateTimeOffset.Now }));
-        lock (_lock) { _templates = feats; _cal = cal; _buf.Clear(); _recent.Clear(); }
+        lock (_lock) { _templates = feats; _cal = cal; _buf.Clear(); _recent.Clear(); _negatives = new(); _lastHit = null; }
         Log.Info("wake", $"Trained own wake word: {feats.Count} samples, genuine {cal.Genuine:0.00}, impostor {cal.Impostor:0.00}");
         return cal.Impostor <= cal.Genuine * 1.15f
             ? (true, "Saved, but your recordings varied a lot, so Gruby will be strict. For best results, retrain somewhere quiet and say it the same way each time.")
@@ -413,7 +471,11 @@ public sealed class TemplateWakeWordDetector : IWakeWordDetector
             var samples = Directory.GetFiles(_dir, "sample*.pcm").OrderBy(f => f).Select(File.ReadAllBytes).ToList();
             var feats = samples.Select(MfccExtractor.ClipFeatures).Where(f => f.Length >= 25).ToList();
             var cal = feats.Count >= 2 ? Calibrate(feats) : new Calibration(1, 2); // recomputed from the samples, so older trainings get the fix too
-            lock (_lock) { _templates = feats; _cal = cal; }
+            List<float[][]> negs = new();
+            var nf = Path.Combine(_dir, "negatives.json");
+            if (File.Exists(nf))
+                try { negs = JsonSerializer.Deserialize<List<float[][]>>(File.ReadAllText(nf)) ?? new(); } catch { }
+            lock (_lock) { _templates = feats; _cal = cal; _negatives = negs.TakeLast(MaxNegatives).ToList(); }
         }
         catch (Exception ex) { Log.Warn("wake", "Couldn't load wake samples: " + ex.Message); }
     }
@@ -453,5 +515,6 @@ public sealed class CompositeWakeWordDetector : IWakeWordDetector
     public void Start() { foreach (var d in _all) if (d.IsAvailable) d.Start(); }
     public void Stop() { foreach (var d in _all) d.Stop(); }
     public void Feed(byte[] pcm16k) { foreach (var d in _all) d.Feed(pcm16k); }
+    public void ReportFalseWake() { foreach (var d in _all) d.ReportFalseWake(); }
     public void Dispose() { foreach (var d in _all) d.Dispose(); }
 }

@@ -115,11 +115,13 @@ public static class DesktopTools
             Name = "mouse",
             Description =
                 "Mouse (works in the background: the user keeps their own pointer). action: click (default)|double_click|right_click|middle_click|" +
-                "move|drag|scroll|down|up. Target with element_id or x,y (" + XY + "). Without a target: scroll = the window you're working in. " +
+                "move|drag|scroll|down|up. Target with text (the visible label, e.g. text='Sign in': most precise, finds the real control) " +
+                "or element_id or x,y (" + XY + "). Without a target: scroll = the window you're working in. " +
                 "scroll amount = wheel notches (+down, -up; 3 ≈ a bit, 10 ≈ a page).",
             Parameters = Schema.Object()
                 .Str("action", "click|double_click|right_click|middle_click|move|drag|scroll|down|up",
                     enumValues: new[] { "click", "double_click", "right_click", "middle_click", "move", "drag", "scroll", "down", "up" })
+                .Str("text", "Visible label of the thing to click (button/link/menu/tab text).").Int("nth", "Which match if several (1 = first).", min: 1, max: 20)
                 .Int("element_id", "From look(mode=elements).")
                 .Num("x", "0-1000", min: 0, max: 1000).Num("y", "0-1000", min: 0, max: 1000)
                 .Num("to_x", "Drag end", min: 0, max: 1000).Num("to_y", "Drag end", min: 0, max: 1000)
@@ -406,7 +408,16 @@ public static class DesktopTools
         (int x, int y)? target = null;
         string? note = null;
         int? elementId = null;
-        if (a.ContainsKey("element_id"))
+        string? snappedByText = null;
+        if (a.StrOrNull("text") is { Length: > 0 } label && d.Uia is not null)
+        {
+            var hit = await Task.Run(() => d.Uia.FindByText(win?.Handle ?? 0, label, (int)a.Int("nth", 1)), ctx.CancellationToken);
+            if (hit is null && !a.ContainsKey("x") && !a.ContainsKey("element_id"))
+                return ToolResult.Fail($"No control labelled '{label}' found in {win?.Title ?? "the window"}. Use look(mode=elements) or x,y.");
+            if (hit is { } h) { target = (h.x, h.y); snappedByText = string.IsNullOrWhiteSpace(h.name) ? label : h.name; elementId = -1; }
+        }
+        if (target is not null) { }
+        else if (a.ContainsKey("element_id"))
         {
             if (!d.LastElements.TryGetValue(ctx.Caller.Id, out var els) || !els.TryGetValue((int)a.Int("element_id"), out var r))
                 return ToolResult.Fail("Unknown element_id: call look(mode=elements) again.");
@@ -437,7 +448,7 @@ public static class DesktopTools
         var (px, py) = target!.Value;
         // Model coordinates are a few pixels off on small targets (play buttons, icons, close boxes): snap to the
         // real control at or right next to the requested point, so the click lands on its center.
-        string? snapped = null;
+        string? snapped = snappedByText;
         if (elementId is null && a.ContainsKey("x") && d.Uia is not null && action is "click" or "double_click" or "right_click")
         {
             int radius = Math.Clamp((win?.Bounds.Width ?? 1600) / 45, 18, 48);

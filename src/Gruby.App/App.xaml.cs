@@ -75,7 +75,7 @@ public partial class App : System.Windows.Application
             Uia = new UiaAutomation(input),
             UserActivity = _activity,
             Clipboard = new StaClipboard(),
-            Background = new BackgroundInput(),
+            Background = new BackgroundInput(), Extras = new Gruby.Windows.SystemControl.PcExtras(),
             Cursor = new GhostCursor(Dispatcher),
             EmbeddedApiKey = EmbeddedKey.Get,
         });
@@ -92,7 +92,7 @@ public partial class App : System.Windows.Application
         _tray = new TrayIcon(host, () => OpenDashboard(null), () => _overlay.Reveal(pin: true, focusInput: true), Quit);
         host.Brain.NoticeRaised += n =>
         {
-            if (n.Kind is NoticeKind.TaskDone or NoticeKind.TaskFailed or NoticeKind.TaskQuestion or NoticeKind.Warning or NoticeKind.Error && !host.Brain.IsActive)
+            if (n.Kind is NoticeKind.TaskDone or NoticeKind.TaskFailed or NoticeKind.TaskQuestion or NoticeKind.Warning or NoticeKind.Error or NoticeKind.Reminder && !host.Brain.IsActive)
                 Dispatcher.BeginInvoke(() => _tray?.Balloon("Gruby", n.Message));
         };
 
@@ -102,7 +102,7 @@ public partial class App : System.Windows.Application
 
         try { host.Platform.Speaker?.Start(host.Settings.Current.OutputDeviceId); } catch (Exception ex) { Log.Error("audio", "Speaker start failed", ex); }
         apps.WarmUp();
-        host.Start();
+        host.Start(windowsStartup: background);
 
         // Make "Gruby" findable in Windows Search / Start.
         try
@@ -165,6 +165,7 @@ public partial class App : System.Windows.Application
         if (_dashboard.WindowState == WindowState.Minimized) _dashboard.WindowState = WindowState.Normal;
         _dashboard.Activate();
         _dashboard.ShowTab(tab);
+        _host.Automations.OnAppOpened();
     }
 
     private async void Quit()

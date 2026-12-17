@@ -18,7 +18,7 @@ namespace Gruby.Core.Orchestration;
 
 public enum BrainState { Dormant, Connecting, Listening, Thinking, Speaking, Error }
 
-public enum NoticeKind { Info, TaskDone, TaskFailed, TaskQuestion, Warning, Error }
+public enum NoticeKind { Info, TaskDone, TaskFailed, TaskQuestion, Warning, Error, Reminder }
 
 public sealed record Notice(string Message, NoticeKind Kind);
 
@@ -134,6 +134,7 @@ public sealed class GrubyBrain : IAsyncDisposable
             if (WakeTestMode) { try { WakeTestHit?.Invoke(conf); } catch { } return; }
             Log.Info("wake", $"Wake word detected (confidence {conf:0.00})");
             Metrics.Mark("wake");
+            _wakeAt = DateTimeOffset.Now; _wakeHeardUser = false;
             _ = ActivateAsync("wake word");
         };
     }
@@ -321,10 +322,26 @@ public sealed class GrubyBrain : IAsyncDisposable
         _ = DeactivateAsync("session closed: " + kind);
     }
 
+    private DateTimeOffset? _wakeAt;
+    private volatile bool _wakeHeardUser;
+
+    /// <summary>Nobody said anything after a wake: it was probably a false alarm, so the wake engine learns that sound.</summary>
+    private void CheckFalseWake()
+    {
+        if (_wakeAt is not { } at) return;
+        if (_wakeHeardUser) { _wakeAt = null; return; }
+        if (DateTimeOffset.Now - at < TimeSpan.FromSeconds(12)) return;
+        _wakeAt = null;
+        if (_session?.IsConnected != true) return; // couldn't connect: says nothing about the wake itself
+        Log.Info("wake", "No one spoke after the wake word: treating it as a false wake");
+        try { _wake?.ReportFalseWake(); } catch (Exception ex) { Log.Warn("wake", ex.Message); }
+    }
+
     private void IdleTick()
     {
         try
         {
+            CheckFalseWake();
             if (!_active) return;
             var s = _settings();
             bool playing = _speaker?.IsPlaying ?? false;
@@ -491,6 +508,7 @@ public sealed class GrubyBrain : IAsyncDisposable
         if (_session?.IsConnected != true) return;
         _lastActivity = DateTimeOffset.Now;
         lock (_turnLock) { _userTurn.Clear(); _userTurn.Append(text); }
+        _wakeHeardUser = true;
         UserTranscript?.Invoke(text, true);
         Metrics.Mark("speech_end");
         _awaitingResponse = true;
@@ -567,6 +585,7 @@ public sealed class GrubyBrain : IAsyncDisposable
                     if (_grubyTurn.Length > 0) FlushTurnUnlocked();
                     _userTurn.Append(it.Text);
                 }
+                if (it.Text.Any(char.IsLetter)) _wakeHeardUser = true;
                 _lastActivity = DateTimeOffset.Now;
                 UserTranscript?.Invoke(_userTurn.ToString().Trim(), false);
                 break;
@@ -687,6 +706,25 @@ public sealed class GrubyBrain : IAsyncDisposable
             if (_settings().AnnounceTaskCompletion && !MicMuted) _ = ActivateAsync("task notification");
         }
     }
+
+    /// <summary>
+    /// Hands Gruby a "[GRUBY SYSTEM EVENT]" (automations, subagents…). Sent now if he's in a conversation; otherwise queued for the
+    /// next one, and with <paramref name="wake"/> he wakes up to deliver it.
+    /// </summary>
+    public void DeliverEvent(string ev, bool wake)
+    {
+        var session = _session;
+        if (_active && session?.IsConnected == true)
+            _ = Task.Run(async () => { await PaceLiveAsync().ConfigureAwait(false); await session.SendTextAsync(ev).ConfigureAwait(false); });
+        else
+        {
+            _queuedEvents.Enqueue(ev);
+            if (wake && !MicMuted) _ = ActivateAsync("automation");
+        }
+    }
+
+    /// <summary>Shows a notice on the overlay (and as a Windows notification when Gruby isn't in a conversation).</summary>
+    public void Notify(string message, NoticeKind kind = NoticeKind.Info) => Raise(message, kind);
 
     private static string Clip(string? s, int n = 900)
     {

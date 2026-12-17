@@ -11,7 +11,11 @@ Gruby is a voice-first AI companion that lives in your tray. Say **"Hey Gruby"**
 - 👀 **See your screen**, either when you ask or as a live low-fps video ("watch my screen"). It also **chimes in on its own** when it's quiet and something's worth a comment.
 - 🖱️ **Work on your PC while you keep using it.** Gruby clicks, scrolls and types straight into apps, even ones behind your current window, so your mouse and keyboard stay yours. Tell it "write this in Notepad" while you keep browsing. Its glowing purple ghost cursor shows what it's doing. If an app won't accept background input, Gruby waits until you pause, does the action, and hands your window back. It also knows hundreds of app shortcuts, manages windows, and asks before anything risky.
 - 🧠 **Remember you:** one ongoing chat plus long-term memory, stored only on your PC.
-- ⚙️ **Run tasks in the background** (coding, files, research) with a separate worker agent while you keep talking.
+- 🤖 **Spin up subagents in the chat.** For harder jobs (coding, files, research) Gruby starts a helper that gets the recent conversation plus a working note from Gruby. You see its card and progress right in the chat while you keep talking. By default it uses the newest Flash-Lite, and you can pick any other model your key has (Settings → Subagents).
+- ⏰ **Automations.** "Remind me in 20 minutes", "every weekday at 9 tell me my todos", "when I open Spotify say hi", "when Windows starts open my mail". Gruby sets these up when you ask, or you add them on the **Automations** page. Triggers: a time, every N minutes, daily, Windows startup, Gruby start, opening the app, a window opening, going idle, coming back, and a file changing.
+- 🧰 **Handy built-in tools:** calculator, unit and time-zone converter, dates, dice and coin, passwords (copied to the clipboard, never spoken), text transforms, battery, CPU, RAM, disks, network, top processes, wifi, recent files, brightness, dark/light mode, Settings pages, screenshots to a file, tiling two windows, web/YouTube/Maps search, notes and a todo list.
+- 🎯 **Click by label.** "Click Sign in" makes Gruby find the real control with that text and click its center. No more missing by a few pixels.
+- 🎬 **Documentaries about your bugs.** Once your bug is fixed, Gruby may narrate how you got there, nature-documentary style, then tell you how to avoid it next time. Rarely, and never when you're stressed.
 
 ## Install
 1. Download **GrubySetup.exe** (or **Gruby.exe**) from the [Releases](../../releases) page.
@@ -20,7 +24,9 @@ Gruby is a voice-first AI companion that lives in your tray. Say **"Hey Gruby"**
 4. **Teach it your voice** (Settings → Wake word → *Teach Gruby my voice*): say "Hey Gruby" 4 times. It takes about 20 seconds and runs fully offline, in any accent.
 5. Say "Hey Gruby". 🎉
 
-To open the dashboard later (chat, background tasks, memory, usage, activity log and settings), search **"Gruby"** in Windows Search.
+To open the dashboard later (chat, automations, memory, usage, activity log and settings), search **"Gruby"** in Windows Search.
+
+Want Gruby ready whenever your PC is? Turn on **Settings → Startup → Start Gruby automatically when Windows starts**. It starts quietly in the tray, listening for "Hey Gruby".
 
 Don't want Gruby working in the background? Turn off **Settings → Permissions & privacy → Work in the background**. It will then bring the app forward for each action and give your window back afterwards.
 
@@ -36,6 +42,7 @@ Don't want Gruby working in the background? Turn off **Settings → Permissions 
 Gruby keeps the conversation going with a rolling summary instead of re-sending the whole history. That keeps each voice turn to about 4–5k tokens, well inside the free tier (65K tokens/min for `gemini-4-live`). It only sends your mic audio while you speak, and only changed screen frames (about 250 tokens each). The **Usage** tab shows live token meters.
 
 ## Troubleshooting
+- **Gruby wakes up when nobody called him:** just ignore him. If nobody talks to him within about 12 seconds after a wake, he learns that sound and ignores it next time (up to 20 sounds; retraining your voice clears them).
 - **"Hey Gruby" does nothing:** open Settings → Wake word → **Teach Gruby my voice** and use the *Test it* button. If it misses, raise *Wake sensitivity*. **Ctrl+Alt+G** always works. Optionally, Windows' own recognizer can listen too, if you install the speech pack (**PowerShell as Administrator**, then restart Gruby):
   ```powershell
   Add-WindowsCapability -Online -Name Language.Speech~~~en-US~0.0.1.0

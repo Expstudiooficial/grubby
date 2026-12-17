@@ -112,21 +112,37 @@ public static class TaskTools
         return o;
     }
 
-    public static IEnumerable<ToolDefinition> Create(TaskManager tasks, Func<GrubySettings> settings, Func<string> defaultWorkspace)
+    /// <summary>What a subagent knows: Gruby's working note, extra context, and the recent chat (as background, clipped).</summary>
+    public static string? BuildContext(string? note, string? context, string? history)
+    {
+        var sb = new System.Text.StringBuilder();
+        if (!string.IsNullOrWhiteSpace(note)) sb.Append("Working note from Gruby (the voice assistant who handed you this job):\n").Append(note.Trim()).Append("\n\n");
+        if (!string.IsNullOrWhiteSpace(context)) sb.Append("Extra context:\n").Append(context.Trim()).Append("\n\n");
+        if (!string.IsNullOrWhiteSpace(history))
+        {
+            var h = history.Trim();
+            if (h.Length > 8_000) h = "…" + h[^8_000..];
+            sb.Append("Recent conversation between the user and Gruby (background only; your job is the instructions above):\n").Append(h);
+        }
+        return sb.Length == 0 ? null : sb.ToString().Trim();
+    }
+
+    public static IEnumerable<ToolDefinition> Create(TaskManager tasks, Func<GrubySettings> settings, Func<string> defaultWorkspace,
+        Func<string?>? chatId = null, Func<string?>? chatHistory = null)
     {
         yield return new ToolDefinition
         {
             Name = "delegate_task",
             Description =
-                "Hand a complex or long job to your internal background worker (a Flash-Lite execution agent) and keep talking with the user " +
-                "while it runs. Use for: building or editing software projects, debugging, multi-file changes, long terminal work, " +
-                "processing big documents, media/video editing pipelines, research, or long multi-step desktop automation; anything " +
-                "you expect to need roughly 20,000+ tokens or many operations. Do simple things (open an app, volume, find a file, " +
-                "a quick answer) yourself instead. Write complete, self-contained instructions: the worker can't hear the conversation.",
+                "Spawn a subagent (a fast worker model with all your tools) that takes over a harder job while you keep talking. It shows up " +
+                "live in the user's chat. It automatically gets the recent chat history, plus your working_note. Use for: software projects, " +
+                "debugging, multi-file changes, long terminal work, big documents, media pipelines, research, long multi-step desktop " +
+                "automation; anything needing many steps or roughly 20,000+ tokens. Do quick things yourself. Several can run at once.",
             Parameters = Schema.Object()
                 .Str("title", "Short name for the task (shown to the user).", required: true)
-                .Str("instructions", "Complete instructions: goal, requirements, constraints, what 'done' looks like, how to verify.", required: true)
-                .Str("context", "Relevant facts from the conversation (paths, preferences, previous attempts).")
+                .Str("instructions", "The goal and what 'done' looks like / how to verify.", required: true)
+                .Str("working_note", "Your note to the subagent: what you understood, decisions made, paths, preferences, pitfalls, what to report back.")
+                .Str("context", "Extra facts (optional; the chat history is attached automatically).")
                 .Str("working_directory", "Folder to work in. Defaults to the Gruby Workspace folder.")
                 .Str("priority", "low, normal or high.", enumValues: new[] { "low", "normal", "high" })
                 .Bool("needs_desktop", "True if the worker must operate GUI apps with mouse/keyboard.").Build(),
@@ -140,15 +156,16 @@ public static class TaskTools
                     wd = Path.GetFullPath(Environment.ExpandEnvironmentVariables(wd));
                     Directory.CreateDirectory(wd);
                 }
-                var t = tasks.Create(a.Str("title"), a.Str("instructions"), a.StrOrNull("context"), wd ?? defaultWorkspace(),
+                var t = tasks.Create(a.Str("title"), a.Str("instructions"),
+                    BuildContext(a.StrOrNull("working_note"), a.StrOrNull("context"), chatHistory?.Invoke()), wd ?? defaultWorkspace(),
                     a.Str("priority", "normal") switch { "high" => TaskPriority.High, "low" => TaskPriority.Low, _ => TaskPriority.Normal },
-                    a.Bool("needs_desktop"), s.DefaultTaskTokenBudget);
+                    a.Bool("needs_desktop"), s.DefaultTaskTokenBudget, chatId: chatId?.Invoke());
                 var running = tasks.Active().Count(x => x.Status == AgentTaskStatus.Running);
                 return Task.FromResult(ToolResult.Success(new JsonObject
                 {
                     ["task_id"] = t.Id,
                     ["status"] = "accepted",
-                    ["note"] = $"The worker runs in the background ({running} running). You'll get a [GRUBY SYSTEM EVENT] when it finishes or needs input. Tell the user briefly; don't wait.",
+                    ["note"] = $"Subagent {t.Id} is working ({running} running); the user sees it live in the chat. You'll get a [GRUBY SYSTEM EVENT] when it finishes or needs input. Tell the user briefly; don't wait.",
                 }));
             },
         };

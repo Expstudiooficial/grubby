@@ -137,8 +137,30 @@ public interface IUiAutomation
     (bool ok, string message) InvokeAt(long window, int x, int y) => (false, "unsupported");
     /// <summary>The nearest real control (button, link, tab…) at or within <paramref name="radius"/> px of a point: its center and name.</summary>
     (int x, int y, string name)? SnapToControl(long window, int x, int y, int radius) => null;
+    /// <summary>Find a visible control in <paramref name="window"/> by its label (button text, link text, menu item…) and
+    /// return its center. <paramref name="nth"/> picks among equally good matches (1 = first, top-to-bottom).</summary>
+    (int x, int y, string name)? FindByText(long window, string text, int nth = 1) => null;
     /// <summary>Scroll the scrollable area at a screen point inside <paramref name="window"/>; notches &gt; 0 = down/right.</summary>
     (bool ok, string message) ScrollAt(long window, int x, int y, int notches, bool horizontal) => (false, "unsupported");
+}
+
+/// <summary>Extra Windows features for the pc_info / pc_control tools. Every member may return null/false when unsupported.</summary>
+public interface IPcExtras
+{
+    int? GetBrightness();
+    bool SetBrightness(int percent);
+    /// <summary>true = dark, false = light, null = unknown.</summary>
+    bool? GetDarkMode();
+    bool SetDarkMode(bool dark);
+    /// <summary>(percent, charging, minutes left) or null on desktops without a battery.</summary>
+    (int percent, bool charging, int? minutesLeft)? Battery();
+    /// <summary>(used, total) physical memory in bytes.</summary>
+    (long used, long total)? Memory();
+    bool MonitorOff();
+    bool SetWallpaper(string imagePath);
+    bool EmptyRecycleBin();
+    IReadOnlyList<string> WifiNetworks();
+    IReadOnlyList<string> RecentFiles(int max);
 }
 
 public interface ISecretStore
@@ -200,6 +222,8 @@ public interface IWakeWordDetector : IDisposable
     void Stop();
     /// <summary>Feed 16 kHz mono PCM16 audio (the detector runs fully locally).</summary>
     void Feed(byte[] pcm16k);
+    /// <summary>The last wake was a false alarm (nobody talked to Gruby afterwards): learn from it.</summary>
+    void ReportFalseWake() { }
 }
 
 /// <summary>Null implementations so the core can run headless (tests, Linux tooling).</summary>
@@ -212,3 +236,47 @@ public static class NullPlatform
         public void Set(string name, string? value) => _d[name] = value;
     }
 }
+
+/// <summary>How well a control's label matches what the model asked to click. Pure so it can be tested.</summary>
+public static class TextTarget
+{
+    public static string Norm(string s)
+    {
+        var sb = new System.Text.StringBuilder(s.Length);
+        foreach (var c in s.ToLowerInvariant())
+            if (char.IsLetterOrDigit(c)) sb.Append(c);
+            else if (sb.Length > 0 && sb[^1] != ' ') sb.Append(' ');
+        return sb.ToString().Trim();
+    }
+
+    private static readonly string[] Generic = { "button", "btn", "icon", "link", "tab", "menu", "item", "the", "a" };
+
+    /// <summary>"the play button" → "play": words people add that never appear in the label.</summary>
+    public static string StripGeneric(string q)
+    {
+        var words = q.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        var kept = words.Where(w => !Generic.Contains(w)).ToList();
+        return kept.Count == 0 ? q : string.Join(' ', kept);
+    }
+
+    /// <summary>0 = no match. Higher is better: exact label &gt; starts with &gt; whole word &gt; substring;
+    /// pressable controls beat plain text; smaller controls beat big panes that merely contain the words.</summary>
+    public static double Score(string? label, string query, bool pressable, double area)
+    {
+        if (string.IsNullOrWhiteSpace(label) || string.IsNullOrWhiteSpace(query)) return 0;
+        string l = Norm(label), q = StripGeneric(Norm(query));
+        if (l.Length == 0 || q.Length == 0) return 0;
+        double s;
+        if (l == q) s = 100;
+        else if (l.StartsWith(q + " ") || l.StartsWith(q)) s = 70;
+        else if ((" " + l + " ").Contains(" " + q + " ")) s = 55;
+        else if (l.Contains(q)) s = 35;
+        else if (q.Contains(l) && l.Length >= 3 && l.Length * 2 >= q.Length) s = 30; // label "Play" for query "play video"
+        else return 0;
+        if (pressable) s += 20;
+        if (l.Length > q.Length * 4 + 20) s -= 20; // a paragraph that happens to contain the word
+        if (area > 0) s -= Math.Min(15, Math.Log10(Math.Max(area, 1)) * 2);
+        return Math.Max(s, 1);
+    }
+}
+

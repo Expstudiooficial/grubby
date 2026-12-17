@@ -41,6 +41,10 @@ public sealed class AgentTask
     public long TokensUsed { get; set; }
     public int Steps { get; set; }
     public string? Model { get; set; }
+    /// <summary>The chat this subagent was started from (its card shows up there).</summary>
+    public string? ChatId { get; set; }
+    /// <summary>"subagent" (started from the conversation) or "automation" (started by an automation).</summary>
+    public string Origin { get; set; } = "subagent";
     /// <summary>Short notes the worker leaves so an interrupted task can be resumed.</summary>
     public string? Checkpoint { get; set; }
 
@@ -139,7 +143,7 @@ public sealed class TaskManager : IDisposable
     }
 
     public AgentTask Create(string title, string instructions, string? context = null, string? workingDirectory = null,
-        TaskPriority priority = TaskPriority.Normal, bool needsDesktop = false, long tokenBudget = 600_000)
+        TaskPriority priority = TaskPriority.Normal, bool needsDesktop = false, long tokenBudget = 600_000, string? chatId = null, string origin = "subagent")
     {
         var t = new AgentTask
         {
@@ -151,6 +155,8 @@ public sealed class TaskManager : IDisposable
             Priority = priority,
             NeedsDesktop = needsDesktop,
             TokenBudget = tokenBudget,
+            ChatId = chatId,
+            Origin = origin,
         };
         _tasks[t.Id] = t;
         Changed(t);

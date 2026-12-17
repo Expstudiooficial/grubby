@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Gruby.Core.Agent;
+using Gruby.Core.Automation;
 using Gruby.Core.Config;
 using Gruby.Core.Desktop;
 using Gruby.Core.Diagnostics;
@@ -33,6 +34,7 @@ public sealed class PlatformServices
     public IUserActivityMonitor? UserActivity { get; init; }
     public IClipboard? Clipboard { get; init; }
     public IAgentCursor? Cursor { get; init; }
+    public IPcExtras? Extras { get; init; }
     /// <summary>Build-time embedded key (optional). The user's own key in the secret store always wins.</summary>
     public Func<string?> EmbeddedApiKey { get; init; } = () => null;
     public Func<ILiveTransport>? LiveTransportFactory { get; init; }
@@ -111,7 +113,21 @@ public sealed class GrubyHost : IAsyncDisposable
         Tools.Register(TerminalTool.Create(() => paths.DefaultWorkspace, () => Settings.Current.AllowTerminal));
         Tools.Register(WebTools.FetchUrl(_http, () => Settings.Current.AllowNetworkFetch));
         Tools.RegisterAll(MemoryTools.Create(Memory, () => Settings.Current));
-        Tools.RegisterAll(TaskTools.Create(Tasks, () => Settings.Current, () => paths.DefaultWorkspace));
+        Tools.RegisterAll(TaskTools.Create(Tasks, () => Settings.Current, () => paths.DefaultWorkspace,
+            chatId: () => Brain?.ConversationId,
+            chatHistory: () => Brain is null ? null : Memory.BuildChatContext(Brain.ConversationId, 16, 8_000)));
+        Automations = new AutomationManager(Path.Combine(paths.RoamingDir, "automations.json"))
+        {
+            Foreground = () => platform.Windows?.Foreground() is { } w ? $"{w.Title} | {w.ProcessName}" : null,
+            UserIdle = () => platform.Background?.UserIdleTime() ?? TimeSpan.Zero,
+        };
+        Automations.Fired += OnAutomationFired;
+        Tools.Register(AutomationTools.Create(Automations));
+        Tools.RegisterAll(PowerTools.Create(new PowerTools.Deps
+        {
+            Desktop = Desktop, Extras = platform.Extras, NotesFile = Path.Combine(paths.RoamingDir, "notes.json"),
+            Notify = text => Brain?.Notify(text, NoticeKind.Reminder),
+        }));
         Tools.RegisterAll(DesktopTools.Create(Desktop));
         Tools.Register(DesktopTools.DateTimeTool());
         Tools.RegisterAll(WorkerAgent.ControlTools());
@@ -157,6 +173,39 @@ public sealed class GrubyHost : IAsyncDisposable
     }
 
     public ScreenWatcher ScreenWatcher { get; }
+    public AutomationManager Automations { get; }
+
+    private void OnAutomationFired(Automation.Automation a)
+    {
+        var text = a.Action.Text ?? "";
+        switch (a.Action.Kind)
+        {
+            case AutomationActionKind.Say:
+                Brain.Notify($"⏰ {a.Name}: {text}", NoticeKind.Reminder);
+                if (Brain.IsActive)
+                    Brain.DeliverEvent($"[GRUBY SYSTEM EVENT] Automation “{a.Name}” ({a.TriggerText}) fired. Tell the user, in your own words: {text}", wake: false);
+                break;
+            case AutomationActionKind.Wake:
+                Brain.DeliverEvent($"[GRUBY SYSTEM EVENT] Automation “{a.Name}” ({a.TriggerText}) woke you. Do this now: {text}", wake: true);
+                break;
+            case AutomationActionKind.Subagent:
+                var t = Tasks.Create("⏰ " + a.Name, text, $"Started by the automation “{a.Name}” ({a.TriggerText}), not by a live request. " +
+                    "Work quietly; finish with a short summary the user can read later.",
+                    Paths.DefaultWorkspace, TaskPriority.Normal, needsDesktop: false, Settings.Current.DefaultTaskTokenBudget,
+                    chatId: Brain.ConversationId, origin: "automation");
+                Brain.Notify($"⏰ {a.Name}: subagent {t.Id} started", NoticeKind.Info);
+                break;
+            case AutomationActionKind.Open:
+                var target = Environment.ExpandEnvironmentVariables(a.Action.Target ?? "");
+                _ = Task.Run(async () =>
+                {
+                    bool ok = Platform.Apps?.OpenWithDefault(target) == true;
+                    if (!ok && Platform.Apps is not null) ok = (await Platform.Apps.LaunchAsync(target, null, CancellationToken.None)).ok;
+                    if (!ok) Brain.Notify($"⏰ {a.Name}: couldn't open {target}", NoticeKind.Warning);
+                });
+                break;
+        }
+    }
 
     private static readonly System.Text.Json.JsonSerializerOptions UsageJson = new() { IncludeFields = true };
 
@@ -175,10 +224,13 @@ public sealed class GrubyHost : IAsyncDisposable
     }
 
     /// <summary>Start background services. Model detection runs asynchronously.</summary>
-    public void Start()
+    /// <param name="windowsStartup">Gruby was launched in the background by Windows autostart.</param>
+    public void Start(bool windowsStartup = false)
     {
         Tasks.Start(ctx => Worker.RunAsync(ctx));
         Brain.StartBackground();
+        Automations.Start();
+        _ = Task.Run(async () => { await Task.Delay(TimeSpan.FromSeconds(8)); Automations.OnGrubyStarted(windowsStartup); });
         _ = DetectModelsAsync();
     }
 
@@ -189,9 +241,7 @@ public sealed class GrubyHost : IAsyncDisposable
         {
             AvailableModels = await Rest.ListModelsAsync(ct);
             ResolvedLiveModel = ModelCatalog.PickLiveModel(AvailableModels, Settings.Current.LiveModel) ?? Settings.Current.LiveModel;
-            ResolvedWorkerModel = Settings.Current.WorkerModel == "auto"
-                ? ModelCatalog.PickNewestFlashLite(AvailableModels) ?? FallbackWorkerModel
-                : Settings.Current.WorkerModel;
+            ResolvedWorkerModel = PickWorker(Settings.Current.WorkerModel);
             ModelDetectionError = null;
             if (ResolvedLiveModel != Settings.Current.LiveModel)
                 Log.Warn("models", $"Configured live model {Settings.Current.LiveModel} not available; using {ResolvedLiveModel}.");
@@ -204,8 +254,22 @@ public sealed class GrubyHost : IAsyncDisposable
         }
     }
 
-    public string ResolveWorkerModel() =>
-        Settings.Current.WorkerModel != "auto" ? Settings.Current.WorkerModel : ResolvedWorkerModel ?? FallbackWorkerModel;
+    public string ResolveWorkerModel()
+    {
+        var want = Settings.Current.WorkerModel;
+        if (want == "auto") return ResolvedWorkerModel ?? FallbackWorkerModel;
+        return AvailableModels.Count > 0 ? PickWorker(want) : want;
+    }
+
+    /// <summary>"auto" = newest Flash-Lite; anything else is matched against the models this key lists (falls back to Flash-Lite if nothing matches).</summary>
+    private string PickWorker(string want)
+    {
+        var flashLite = ModelCatalog.PickNewestFlashLite(AvailableModels) ?? FallbackWorkerModel;
+        if (want == "auto" || AvailableModels.Count == 0) return want == "auto" ? flashLite : want;
+        var m = ModelCatalog.Match(AvailableModels, want);
+        if (m is null) Log.Warn("models", $"No model matching “{want}” is available to this key; subagents use {flashLite}.");
+        return m ?? flashLite;
+    }
 
     public string ResolveUtilityModel() =>
         Settings.Current.UtilityModel != "auto" ? Settings.Current.UtilityModel : ResolveWorkerModel();

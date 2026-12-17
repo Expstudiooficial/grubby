@@ -231,6 +231,29 @@ public static class ModelCatalog
         return candidates.FirstOrDefault(c => c.Contains("latest")) ?? candidates.FirstOrDefault();
     }
 
+    /// <summary>Text models this key can use for subagents (newest first), for the settings picker.</summary>
+    public static IReadOnlyList<string> WorkerCandidates(IEnumerable<ModelInfo> models) => models
+        .Where(m => m.Methods.Contains("generateContent"))
+        .Select(m => m.Id)
+        .Where(id => !id.Contains("tts") && !id.Contains("image") && !id.Contains("live") && !id.Contains("audio") && !id.Contains("embedding"))
+        .OrderByDescending(id => ParseVersion(id) ?? 0).ThenBy(id => id)
+        .ToList();
+
+    /// <summary>
+    /// Resolves what the user typed (an exact id like "gemini-x-flash", or a family word like "hydrogen") to a model this key
+    /// really lists: exact match first, else the newest listed model whose id contains the text. Null = nothing matches.
+    /// </summary>
+    public static string? Match(IEnumerable<ModelInfo> models, string wanted)
+    {
+        wanted = wanted.Trim();
+        if (wanted.StartsWith("models/")) wanted = wanted[7..];
+        var list = WorkerCandidates(models);
+        if (list.Contains(wanted, StringComparer.OrdinalIgnoreCase)) return list.First(x => x.Equals(wanted, StringComparison.OrdinalIgnoreCase));
+        var hits = list.Where(x => x.Contains(wanted, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (hits.Count == 0) return null;
+        return hits.OrderBy(x => x.Contains("preview") || x.Contains("exp")).First(); // list is newest-first; prefer stable
+    }
+
     public static string? PickLiveModel(IEnumerable<ModelInfo> models, string preferred)
     {
         var live = models.Where(m => m.Methods.Contains("bidiGenerateContent")).Select(m => m.Id).ToList();

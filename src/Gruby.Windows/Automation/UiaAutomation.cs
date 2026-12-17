@@ -172,6 +172,46 @@ public sealed class UiaAutomation : IUiAutomation
         return false;
     }
 
+    public (int x, int y, string name)? FindByText(long window, string text, int nth = 1)
+    {
+        try
+        {
+            var root = window != 0 ? AutomationElement.FromHandle(new IntPtr(window)) : AutomationElement.RootElement;
+            var walker = TreeWalker.ControlViewWalker;
+            var hits = new List<(double score, double top, double left, int x, int y, string name)>();
+            var queue = new Queue<(AutomationElement el, int depth)>();
+            queue.Enqueue((root, 0));
+            int visited = 0;
+            while (queue.Count > 0 && visited++ < 2500)
+            {
+                var (el, depth) = queue.Dequeue();
+                AutomationElement.AutomationElementInformation info;
+                try { info = el.Current; } catch { continue; }
+                if (depth > 0 && !info.IsOffscreen)
+                {
+                    var r = info.BoundingRectangle;
+                    if (!r.IsEmpty && r.Width >= 3 && r.Height >= 3)
+                    {
+                        bool pressable = Pressable.Contains(info.ControlType) && info.IsEnabled;
+                        double sc = TextTarget.Score(info.Name, text, pressable, r.Width * r.Height);
+                        if (sc == 0 && pressable) // a button whose text lives in a child / help text
+                            sc = TextTarget.Score(info.HelpText, text, true, r.Width * r.Height) * 0.8;
+                        if (sc > 0) hits.Add((sc, r.Top, r.Left, (int)(r.Left + r.Width / 2), (int)(r.Top + r.Height / 2), info.Name));
+                    }
+                }
+                if (depth >= 30) continue;
+                try { for (var c = walker.GetFirstChild(el); c is not null; c = walker.GetNextSibling(c)) queue.Enqueue((c, depth + 1)); }
+                catch { }
+            }
+            if (hits.Count == 0) return null;
+            double best = hits.Max(h => h.score);
+            var top = hits.Where(h => h.score >= best - 5).OrderBy(h => Math.Round(h.top / 8)).ThenBy(h => h.left).ToList();
+            var pick = top[Math.Clamp(nth, 1, top.Count) - 1];
+            return (pick.x, pick.y, pick.name);
+        }
+        catch { return null; }
+    }
+
     public (int x, int y, string name)? SnapToControl(long window, int x, int y, int radius)
     {
         try

@@ -21,6 +21,7 @@ public partial class DashboardWindow : Window
     private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromSeconds(2) };
     private GrubySettings _edit;
     private bool _loadingChats;
+    private bool _chatDirty;
 
     public DashboardWindow(GrubyHost host, Action onSettingsSaved)
     {
@@ -35,7 +36,12 @@ public partial class DashboardWindow : Window
         host.Brain.TurnCompleted += () => Ui(LoadChat);
         host.Brain.ChatChanged += _ => Ui(LoadChats);
         host.Memory.Changed += () => Ui(() => { if (MemoryTab.IsSelected) LoadMemories(); });
-        host.Tasks.TaskChanged += _ => Ui(() => { if (TasksTab.IsSelected) LoadTasks(); });
+        host.Tasks.TaskChanged += t => Ui(() =>
+        {
+            if (TasksTab.IsSelected) LoadTasks();
+            if (ChatTab.IsSelected && t.ChatId == _host.Brain.ConversationId) _chatDirty = true;
+        });
+        host.Automations.Changed += () => Ui(() => { if (TasksTab.IsSelected) LoadAutomations(); });
         Log.EntryWritten += e => Ui(() =>
         {
             if (!ActivityTab.IsSelected) return;
@@ -49,9 +55,14 @@ public partial class DashboardWindow : Window
             Root.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
             MaxButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
         };
-        _refresh.Tick += (_, _) => { UpdateHeader(); if (UsageTab.IsSelected) LoadUsage(); };
+        _refresh.Tick += (_, _) =>
+        {
+            UpdateHeader();
+            if (UsageTab.IsSelected) LoadUsage();
+            if (_chatDirty && ChatTab.IsSelected) { _chatDirty = false; LoadChat(); } // subagent progress, at most every 2 s
+        };
         _refresh.Start();
-        Loaded += (_, _) => { LoadChats(); BuildSettings(); UpdateHeader(); };
+        Loaded += (_, _) => { LoadChats(); BuildSettings(); UpdateHeader(); InitAutomationForm(); };
         SourceInitialized += (_, _) => Gruby.Windows.Windowing.WindowStyles.ExcludeFromCapture(new System.Windows.Interop.WindowInteropHelper(this).Handle);
     }
 
@@ -112,7 +123,7 @@ public partial class DashboardWindow : Window
     {
         if (which is null) return;
         if (which.StartsWith("tasks")) { TasksTab.IsSelected = true; var id = which.Contains(':') ? which[(which.IndexOf(':') + 1)..] : null;
-            LoadTasks(); if (id is not null) TaskGrid.SelectedItem = TaskGrid.Items.Cast<AgentTask>().FirstOrDefault(t => t.Id == id); }
+            LoadTasks(); LoadAutomations(); if (id is not null) TaskGrid.SelectedItem = TaskGrid.Items.Cast<AgentTask>().FirstOrDefault(t => t.Id == id); }
         else if (which == "settings") SettingsTab.IsSelected = true;
         else if (which == "chat") ChatTab.IsSelected = true;
     }
@@ -120,7 +131,7 @@ public partial class DashboardWindow : Window
     private void RefreshSelected()
     {
         if (ChatTab.IsSelected) LoadChat();
-        else if (TasksTab.IsSelected) LoadTasks();
+        else if (TasksTab.IsSelected) { LoadTasks(); LoadAutomations(); }
         else if (MemoryTab.IsSelected) LoadMemories();
         else if (UsageTab.IsSelected) LoadUsage();
         else if (ActivityTab.IsSelected) LoadActivity();
@@ -167,7 +178,11 @@ public partial class DashboardWindow : Window
     // ================================================================ chat
 
     private sealed record ChatItem(string Id, string Display);
-    private sealed record ChatBubble(string Meta, string Text, Brush Bubble, Brush Outline, Brush TextBrush, HorizontalAlignment Align, Visibility AvatarVis);
+    private sealed record ChatBubble(string Meta, string Text, Brush Bubble, Brush Outline, Brush TextBrush, HorizontalAlignment Align, Visibility AvatarVis,
+        string? Detail = null)
+    {
+        public Visibility DetailVis => string.IsNullOrEmpty(Detail) ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     private void LoadChats()
     {
@@ -198,9 +213,20 @@ public partial class DashboardWindow : Window
         var line = (Brush)FindResource("Line");
         var fg = (Brush)FindResource("Fg");
         var lines = _host.Memory.LastLines(id, 400);
-        ChatList.ItemsSource = lines.Select(l => l.Role == "user"
+        var items = lines.Select(l => (l.Time, l.Role == "user"
             ? new ChatBubble($"You · {l.Time.LocalDateTime:ddd d MMM HH:mm}", l.Text, userBg, Brushes.Transparent, Brushes.White, HorizontalAlignment.Right, Visibility.Collapsed)
-            : new ChatBubble($"Gruby · {l.Time.LocalDateTime:ddd d MMM HH:mm}", l.Text, grubyBg, line, fg, HorizontalAlignment.Left, Visibility.Visible)).ToList();
+            : new ChatBubble($"Gruby · {l.Time.LocalDateTime:ddd d MMM HH:mm}", l.Text, grubyBg, line, fg, HorizontalAlignment.Left, Visibility.Visible))).ToList();
+        // Subagents live in the chat they were started from: one card each, updated as they work.
+        var since = lines.Count > 0 ? lines[0].Time : DateTimeOffset.MinValue;
+        var agentBg = (Brush)FindResource("AccentSoft");
+        var accent = (Brush)FindResource("Accent");
+        foreach (var t in _host.Tasks.List().Where(t => t.ChatId == id && t.Created >= since))
+            items.Add((t.Created, new ChatBubble(
+                $"🤖 Subagent · {StatusWord(t.Status)} · {t.Steps} steps · {t.Model}",
+                t.Title + (t.Question is not null ? "\n❓ " + t.Question : t.ResultSummary is not null ? "\n" + Clip(t.ResultSummary, 600) : t.Error is not null ? "\n⚠ " + Clip(t.Error, 300) : ""),
+                agentBg, accent, fg, HorizontalAlignment.Left, Visibility.Visible,
+                string.Join("\n", t.Progress.TakeLast(t.Status is AgentTaskStatus.Running or AgentTaskStatus.Queued ? 4 : 2).Select(p => $"{p.Time.LocalDateTime:HH:mm:ss}  {Clip(p.Message, 140)}")))));
+        ChatList.ItemsSource = items.OrderBy(x => x.Item1).Select(x => x.Item2).ToList();
         if (ChatList.Items.Count > 0) ChatList.ScrollIntoView(ChatList.Items[^1]);
     }
 
@@ -249,6 +275,101 @@ public partial class DashboardWindow : Window
         _ = _host.Brain.SendTextAsync(t);
     }
 
+    private static string Clip(string s, int n) => s.Length <= n ? s : s[..n] + "…";
+
+    private static string StatusWord(AgentTaskStatus s) => s switch
+    {
+        AgentTaskStatus.Queued => "queued",
+        AgentTaskStatus.Running => "working…",
+        AgentTaskStatus.WaitingForUser => "needs you",
+        AgentTaskStatus.Completed => "done ✓",
+        AgentTaskStatus.Failed => "failed",
+        _ => s.ToString().ToLowerInvariant(),
+    };
+
+    // ================================================================ automations
+
+    private static readonly (string Label, string Trigger, string Hint)[] TriggerChoices =
+    {
+        ("In … minutes", "in_minutes", "20"),
+        ("At a time", "at", "18:30"),
+        ("Every … minutes", "every", "60"),
+        ("Daily at", "daily", "09:00"),
+        ("When Windows starts", "windows_startup", ""),
+        ("When Gruby starts", "gruby_start", ""),
+        ("When I open this app", "app_opened", ""),
+        ("When a window opens", "window_opened", "app or title"),
+        ("When I'm idle (min)", "idle", "15"),
+        ("When I come back (min away)", "return", "10"),
+        ("When a file changes", "file_changed", @"C:\path"),
+    };
+    private static readonly (string Label, string Do)[] ActionChoices =
+    {
+        ("Gruby says / reminds", "say"), ("Run a subagent", "subagent"), ("Open app / file / URL", "open"), ("Wake Gruby to talk", "wake"),
+    };
+
+    private void InitAutomationForm()
+    {
+        AutoTrigger.ItemsSource = TriggerChoices.Select(t => t.Label).ToList();
+        AutoAction.ItemsSource = ActionChoices.Select(a => a.Label).ToList();
+        AutoTrigger.SelectedIndex = 0;
+        AutoAction.SelectedIndex = 0;
+    }
+
+    private void AutoTrigger_SelectionChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (AutoTrigger.SelectedIndex < 0) return;
+        var c = TriggerChoices[AutoTrigger.SelectedIndex];
+        AutoValue.IsEnabled = c.Hint.Length > 0;
+        AutoValue.Text = c.Hint.Length > 0 && char.IsDigit(c.Hint[0]) ? c.Hint : "";
+        AutoValue.ToolTip = c.Hint.Length > 0 ? c.Hint : "(not needed)";
+    }
+
+    private void LoadAutomations()
+    {
+        var list = _host.Automations.List().OrderByDescending(a => a.Enabled).ThenBy(a => a.Created).ToList();
+        AutoList.ItemsSource = list;
+        AutoCount.Text = list.Count == 0 ? "none yet" : $"{list.Count(a => a.Enabled)} on · {list.Count} total";
+    }
+
+    private void AutoAdd_Click(object s, RoutedEventArgs e)
+    {
+        if (AutoTrigger.SelectedIndex < 0 || AutoAction.SelectedIndex < 0) return;
+        var trig = TriggerChoices[AutoTrigger.SelectedIndex];
+        var act = ActionChoices[AutoAction.SelectedIndex];
+        var v = AutoValue.Text.Trim();
+        var text = AutoText.Text.Trim();
+        var a = new System.Text.Json.Nodes.JsonObject { ["trigger"] = trig.Trigger, ["do"] = act.Do };
+        switch (trig.Trigger)
+        {
+            case "in_minutes" or "every": if (double.TryParse(v, out var m)) a["minutes"] = m; break;
+            case "at": a["at"] = v; break;
+            case "daily": a["time_of_day"] = v; break;
+            case "window_opened": a["match"] = v; break;
+            case "idle" or "return": if (int.TryParse(v, out var im)) a["idle_minutes"] = im; break;
+            case "file_changed": a["path"] = v; break;
+        }
+        if (act.Do == "open") a["target"] = text; else a["text"] = text;
+        a["name"] = text.Length == 0 ? trig.Label : (text.Length > 50 ? text[..50] + "…" : text);
+        try
+        {
+            var auto = Gruby.Core.Tools.BuiltIn.AutomationTools.Build(a, DateTimeOffset.Now, "you");
+            _host.Automations.Add(auto);
+            AutoText.Clear();
+            AutoStatus.Text = $"Added: {auto.TriggerText} → {auto.ActionText}";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
+        {
+            AutoStatus.Text = "⚠ " + ex.Message;
+        }
+        LoadAutomations();
+    }
+
+    private static string? IdOf(object sender) => (sender as FrameworkElement)?.Tag as string;
+    private void AutoToggle_Click(object s, RoutedEventArgs e) { if (IdOf(s) is { } id) _host.Automations.SetEnabled(id, (s as CheckBox)?.IsChecked == true); LoadAutomations(); }
+    private void AutoRun_Click(object s, RoutedEventArgs e) { if (IdOf(s) is { } id) { _host.Automations.RunNow(id); AutoStatus.Text = "Ran it."; } LoadAutomations(); }
+    private void AutoDelete_Click(object s, RoutedEventArgs e) { if (IdOf(s) is { } id) _host.Automations.Remove(id); LoadAutomations(); }
+
     // ================================================================ tasks
 
     private void LoadTasks()
@@ -284,7 +405,7 @@ public partial class DashboardWindow : Window
         if (text.Length == 0) return;
         NewTaskInput.Clear();
         _host.Tasks.Create(text.Length > 60 ? text[..60] + "…" : text, text, workingDirectory: _host.Paths.DefaultWorkspace,
-            tokenBudget: _host.Settings.Current.DefaultTaskTokenBudget);
+            tokenBudget: _host.Settings.Current.DefaultTaskTokenBudget, chatId: _host.Brain.ConversationId);
         LoadTasks();
     }
 
@@ -425,6 +546,20 @@ public partial class DashboardWindow : Window
         };
         clear.Click += (_, _) => { _host.SetUserApiKey(null); SettingsStatus.Text = "Your key was removed."; BuildSettings(); };
 
+        p = Section("Startup");
+        Check(p, "Start Gruby automatically when Windows starts (quietly in the background, listening for “Hey Gruby”)", e.StartWithWindows, v => e.StartWithWindows = v);
+        Hint(p, "Things that should happen at startup (a morning briefing, opening apps…) go on the Automations page.");
+
+        p = Section("Subagents");
+        Hint(p, "When something is harder than a quick action, Gruby spins up a subagent inside the chat. It gets the recent conversation and a " +
+                "working note from Gruby. Default: the newest Flash-Lite. You can type any model your key has (part of the name works, e.g. “hydrogen”).");
+        var candidates = Gruby.Core.Gemini.ModelCatalog.WorkerCandidates(_host.AvailableModels);
+        Combo(p, "Subagent model", new[] { "auto" }.Concat(candidates).ToArray(), e.WorkerModel, v => e.WorkerModel = v, editable: true);
+        Hint(p, _host.AvailableModels.Count == 0
+            ? "Model list not loaded yet (needs a working key). “auto” = Flash-Lite latest."
+            : $"Right now subagents use: {_host.ResolveWorkerModel()}" + (e.WorkerModel != "auto" && Gruby.Core.Gemini.ModelCatalog.Match(_host.AvailableModels, e.WorkerModel) is null
+                ? $"  (nothing matching “{e.WorkerModel}” on this key, so Flash-Lite is used)" : ""));
+
         p = Section("Voice & personality");
         Hint(p, "Gruby's personality is fixed; these tune how it comes across.");
         Combo(p, "Voice", new[] { "Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus",
@@ -474,10 +609,9 @@ public partial class DashboardWindow : Window
             spk.FirstOrDefault(m => m.Id == e.OutputDeviceId)?.Name ?? "System default", v => e.OutputDeviceId = spk.FirstOrDefault(m => m.Name == v)?.Id);
         Check(p, "I use headphones (turns off echo suppression for faster barge-in)", e.HeadphonesMode, v => e.HeadphonesMode = v);
 
-        p = Section("Shortcuts & startup");
+        p = Section("Shortcuts");
         Text(p, "Talk hotkey", e.ActivationHotkey, v => e.ActivationHotkey = v);
         Text(p, "Emergency stop hotkey", e.EmergencyStopHotkey, v => e.EmergencyStopHotkey = v);
-        Check(p, "Start Gruby with Windows (in the background)", e.StartWithWindows, v => e.StartWithWindows = v);
 
         p = Section("Overlay");
         Combo(p, "Theme", Enum.GetNames<ThemeMode>(), e.Theme.ToString(), v => e.Theme = Enum.Parse<ThemeMode>(v));

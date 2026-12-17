@@ -1,0 +1,354 @@
+using System.Text.Json.Nodes;
+using Gruby.Core.Audio;
+using Gruby.Core.Automation;
+using Auto = Gruby.Core.Automation.Automation;
+using Gruby.Core.Gemini;
+using Gruby.Core.Platform;
+using Gruby.Core.Tools.BuiltIn;
+
+namespace Gruby.Core.Tests;
+
+public class AutomationTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 3, 2, 8, 0, 0, TimeSpan.Zero); // a Monday
+
+    private static (AutomationManager m, List<Auto> fired, Func<DateTimeOffset> clock, Action<TimeSpan> advance) New()
+    {
+        var now = T0;
+        var m = new AutomationManager(null, () => now);
+        var fired = new List<Auto>();
+        m.Fired += a => fired.Add(a);
+        return (m, fired, () => now, d => now += d);
+    }
+
+    private static Auto Make(string json, DateTimeOffset now) => AutomationTools.Build(JsonNode.Parse(json)!.AsObject(), now, "test");
+
+    [Fact]
+    public void In_minutes_fires_once_then_turns_off()
+    {
+        var (m, fired, clock, advance) = New();
+        var a = m.Add(Make("""{"trigger":"in_minutes","minutes":20,"do":"say","text":"stretch"}""", clock()));
+        advance(TimeSpan.FromMinutes(10)); m.Tick();
+        Assert.Empty(fired);
+        advance(TimeSpan.FromMinutes(11)); m.Tick(); m.Tick();
+        Assert.Single(fired);
+        Assert.Equal("stretch", fired[0].Action.Text);
+        Assert.False(m.Get(a.Id)!.Enabled);
+    }
+
+    [Fact]
+    public void Every_fires_on_each_interval()
+    {
+        var (m, fired, clock, advance) = New();
+        m.Add(Make("""{"trigger":"every","minutes":30,"do":"say","text":"water"}""", clock()));
+        for (int i = 0; i < 12; i++) { advance(TimeSpan.FromMinutes(10)); m.Tick(); } // 2 hours
+        Assert.Equal(4, fired.Count);
+    }
+
+    [Fact]
+    public void Daily_fires_once_a_day_on_the_chosen_days_and_never_hours_late()
+    {
+        var (m, fired, clock, advance) = New();
+        m.Add(Make("""{"trigger":"daily","time_of_day":"09:00","days":"weekdays","do":"say","text":"standup"}""", clock()));
+        advance(TimeSpan.FromMinutes(59)); m.Tick();              // Mon 08:59
+        Assert.Empty(fired);
+        advance(TimeSpan.FromMinutes(2)); m.Tick(); m.Tick();     // Mon 09:01
+        Assert.Single(fired);
+        advance(TimeSpan.FromDays(1)); m.Tick();                  // Tue 09:01
+        Assert.Equal(2, fired.Count);
+        advance(TimeSpan.FromDays(4)); m.Tick();                  // Sat 09:01: weekend
+        Assert.Equal(2, fired.Count);
+        advance(TimeSpan.FromDays(2) + TimeSpan.FromHours(5)); m.Tick(); // Mon 14:01: the PC was off at 9
+        Assert.Equal(2, fired.Count);
+    }
+
+    [Fact]
+    public void Window_opened_matches_the_foreground_window_with_a_cooldown()
+    {
+        var (m, fired, clock, advance) = New();
+        var fg = "Desktop | explorer";
+        m.Foreground = () => fg;
+        m.Add(Make("""{"trigger":"window_opened","match":"spotify","do":"say","text":"vibes"}""", clock()));
+        m.Tick();
+        Assert.Empty(fired);
+        fg = "Spotify Premium | Spotify"; m.Tick();
+        Assert.Single(fired);
+        fg = "Desktop | explorer"; m.Tick();
+        fg = "Spotify Premium | Spotify"; m.Tick();                // back again within the cooldown
+        Assert.Single(fired);
+        advance(TimeSpan.FromMinutes(11));
+        fg = "Desktop | explorer"; m.Tick();
+        fg = "Spotify Premium | Spotify"; m.Tick();
+        Assert.Equal(2, fired.Count);
+    }
+
+    [Fact]
+    public void Idle_and_return_fire_on_crossing()
+    {
+        var (m, fired, clock, _) = New();
+        var idle = TimeSpan.Zero;
+        m.UserIdle = () => idle;
+        m.Add(Make("""{"trigger":"idle","idle_minutes":10,"do":"say","text":"idle"}""", clock()));
+        m.Add(Make("""{"trigger":"return","idle_minutes":10,"do":"say","text":"welcome back"}""", clock()));
+        foreach (var min in new[] { 1, 5, 9, 11, 15, 20 }) { idle = TimeSpan.FromMinutes(min); m.Tick(); }
+        Assert.Equal(new[] { "idle" }, fired.Select(f => f.Action.Text));
+        idle = TimeSpan.FromSeconds(1); m.Tick();
+        Assert.Equal(new[] { "idle", "welcome back" }, fired.Select(f => f.Action.Text));
+    }
+
+    [Fact]
+    public void Startup_triggers_fire_only_for_their_event()
+    {
+        var (m, fired, clock, _) = New();
+        m.Add(Make("""{"trigger":"windows_startup","do":"say","text":"win"}""", clock()));
+        m.Add(Make("""{"trigger":"gruby_start","do":"say","text":"gruby"}""", clock()));
+        m.Add(Make("""{"trigger":"app_opened","do":"say","text":"app"}""", clock()));
+        m.OnGrubyStarted(windowsStartup: false);
+        Assert.Equal(new[] { "gruby" }, fired.Select(f => f.Action.Text));
+        fired.Clear();
+        m.OnGrubyStarted(windowsStartup: true);
+        Assert.Contains("win", fired.Select(f => f.Action.Text));
+        fired.Clear();
+        m.OnAppOpened();
+        Assert.Equal(new[] { "app" }, fired.Select(f => f.Action.Text));
+    }
+
+    [Fact]
+    public void Automations_persist_and_bad_ones_are_rejected()
+    {
+        var file = Path.Combine(Path.GetTempPath(), "gruby-auto-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var m = new AutomationManager(file);
+            m.Add(Make("""{"trigger":"daily","time_of_day":"07:30","do":"subagent","text":"summarize my inbox"}""", DateTimeOffset.Now));
+            var again = new AutomationManager(file);
+            var a = Assert.Single(again.List());
+            Assert.Equal(AutomationActionKind.Subagent, a.Action.Kind);
+            Assert.Equal("07:30", a.Trigger.TimeOfDay);
+
+            Assert.ThrowsAny<Exception>(() => Make("""{"trigger":"every","minutes":0,"do":"say","text":"x"}""", DateTimeOffset.Now));
+            Assert.ThrowsAny<Exception>(() => Make("""{"trigger":"daily","time_of_day":"25:99","do":"say","text":"x"}""", DateTimeOffset.Now));
+            Assert.ThrowsAny<Exception>(() => Make("""{"trigger":"window_opened","do":"say","text":"x"}""", DateTimeOffset.Now));
+        }
+        finally { try { File.Delete(file); } catch { } }
+    }
+
+    [Fact]
+    public void ParseWhen_and_ParseDays()
+    {
+        var now = new DateTimeOffset(2026, 3, 2, 20, 0, 0, TimeSpan.Zero);
+        Assert.Equal(new DateTimeOffset(2026, 3, 2, 21, 15, 0, TimeSpan.Zero), AutomationTools.ParseWhen("21:15", now));
+        Assert.Equal(new DateTimeOffset(2026, 3, 3, 7, 0, 0, TimeSpan.Zero), AutomationTools.ParseWhen("07:00", now)); // tomorrow
+        Assert.Equal(5, AutomationTools.ParseDays("weekdays").Count);
+        Assert.Equal(new[] { DayOfWeek.Saturday, DayOfWeek.Sunday }, AutomationTools.ParseDays("weekend").OrderBy(d => d == DayOfWeek.Sunday));
+        Assert.Empty(AutomationTools.ParseDays(""));
+    }
+}
+
+public class PowerToolsTests
+{
+    [Theory]
+    [InlineData("2+3*4", 14)]
+    [InlineData("(2+3)*4", 20)]
+    [InlineData("2^3^2", 512)]
+    [InlineData("-3^2", -9)]
+    [InlineData("sqrt(144) + abs(-2)", 14)]
+    [InlineData("15% * 200", 30)]
+    [InlineData("max(3, 9, 4) - min(2, 5)", 7)]
+    [InlineData("sin(90)", 1)]
+    [InlineData("round(pi*100)/100", 3.14)]
+    public void Calculator_evaluates(string expr, double expected) => Assert.Equal(expected, Calculator.Evaluate(expr), 6);
+
+    [Theory]
+    [InlineData("2+")]
+    [InlineData("foo(3)")]
+    [InlineData("1/0")]
+    [InlineData("System.IO.File.Delete(\"x\")")]
+    public void Calculator_rejects_garbage(string expr) => Assert.ThrowsAny<Exception>(() => Calculator.Evaluate(expr));
+
+    [Theory]
+    [InlineData(10, "km", "mi", 6.21371)]
+    [InlineData(100, "c", "f", 212)]
+    [InlineData(32, "f", "c", 0)]
+    [InlineData(1, "gb", "mb", 1024)]
+    [InlineData(2, "h", "min", 120)]
+    [InlineData(1, "kg", "lb", 2.20462)]
+    public void Units_convert(double v, string from, string to, double expected) => Assert.Equal(expected, Units.Convert(v, from, to), 3);
+
+    [Fact]
+    public void Units_refuse_mixed_dimensions() => Assert.ThrowsAny<Exception>(() => Units.Convert(1, "kg", "km"));
+
+    [Fact]
+    public void Text_ops_and_passwords()
+    {
+        Assert.Equal("Hello World", PowerTools.TextOp("title", "hello world"));
+        Assert.Equal("a\nb", PowerTools.TextOp("sort_lines", "b\r\na"));
+        Assert.Equal("my-cool-post", PowerTools.TextOp("slug", "My Cool Post!"));
+        Assert.Equal("hi", PowerTools.TextOp("unbase64", PowerTools.TextOp("base64", "hi")));
+        var p1 = PowerTools.Password(20);
+        Assert.Equal(20, p1.Length);
+        Assert.NotEqual(p1, PowerTools.Password(20));
+    }
+
+    [Fact]
+    public void Notes_and_todos_round_trip()
+    {
+        var file = Path.Combine(Path.GetTempPath(), "gruby-notes-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            JsonObject A(string json) => JsonNode.Parse(json)!.AsObject();
+            Assert.True(PowerTools.Notes(file, A("""{"action":"add","text":"buy milk"}""")).Ok);
+            Assert.Contains("buy milk", PowerTools.Notes(file, A("""{"action":"list"}""")).Data.ToJsonString());
+            var added = PowerTools.Notes(file, A("""{"action":"todo_add","text":"ship gruby"}"""));
+            int id = added.Data["id"]!.GetValue<int>();
+            Assert.True(PowerTools.Notes(file, A($$"""{"action":"todo_done","id":{{id}}}""")).Ok);
+            Assert.Contains("✓", PowerTools.Notes(file, A("""{"action":"todos"}""")).Data.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+            Assert.False(PowerTools.Notes(file, A("""{"action":"add","text":""}""")).Ok);
+        }
+        finally { try { File.Delete(file); } catch { } }
+    }
+}
+
+public class SubagentTests
+{
+    private static ModelInfo M(string id, string method = "generateContent") => new("models/" + id, id, "1", new[] { method }, 1, 1);
+
+    [Fact]
+    public void Subagent_model_matches_what_the_key_lists()
+    {
+        var models = new[]
+        {
+            M("test-2.0-flash-lite"), M("test-3.0-flash-lite"), M("test-3.0-hydrogen-preview"), M("test-3.0-hydrogen"),
+            M("test-3.0-flash-live", "bidiGenerateContent"), M("test-3.0-flash-tts"), M("text-embedding-9", "embedContent"),
+        };
+        var cands = ModelCatalog.WorkerCandidates(models);
+        Assert.DoesNotContain(cands, c => c.Contains("tts") || c.Contains("live") || c.Contains("embedding"));
+        Assert.Equal("test-3.0-hydrogen", ModelCatalog.Match(models, "hydrogen"));     // stable preferred over preview
+        Assert.Equal("test-3.0-hydrogen-preview", ModelCatalog.Match(models, "test-3.0-hydrogen-preview"));
+        Assert.Equal("test-2.0-flash-lite", ModelCatalog.Match(models, "models/test-2.0-flash-lite"));
+        Assert.Null(ModelCatalog.Match(models, "helium"));
+    }
+
+    [Fact]
+    public void Subagent_context_carries_the_working_note_and_the_chat()
+    {
+        var ctx = TaskTools.BuildContext("User wants dark theme; repo is in D:\\app", "use npm", "You: make it dark\nGruby: on it");
+        Assert.NotNull(ctx);
+        Assert.Contains("dark theme", ctx);
+        Assert.Contains("use npm", ctx);
+        Assert.Contains("make it dark", ctx);
+        Assert.True(TaskTools.BuildContext(null, null, new string('x', 50_000))!.Length <= 8_200);
+        Assert.Null(TaskTools.BuildContext(null, null, null));
+    }
+}
+
+public class AimAndWakeLearningTests
+{
+    [Fact]
+    public void Text_target_prefers_exact_pressable_controls()
+    {
+        double exactButton = TextTarget.Score("Sign in", "sign in", pressable: true, area: 120 * 32);
+        double exactText = TextTarget.Score("Sign in", "sign in", pressable: false, area: 120 * 32);
+        double paragraph = TextTarget.Score("To keep going, sign in with your account or create a new one today.", "sign in", pressable: false, area: 600 * 60);
+        double prefix = TextTarget.Score("Sign in with Google", "sign in", pressable: true, area: 200 * 40);
+        Assert.True(exactButton > exactText);
+        Assert.True(exactButton > prefix);
+        Assert.True(prefix > paragraph);
+        Assert.True(TextTarget.Score("Play", "play button", true, 40 * 40) > 0);
+        Assert.Equal(0, TextTarget.Score("Settings", "sign in", true, 100));
+        Assert.Equal(0, TextTarget.Score(null, "x", true, 100));
+    }
+
+    private static byte[] Glide(double f0, double f1, double seconds, double gain = 0.3, int seed = 1, double padSeconds = 0.25)
+    {
+        var rnd = new Random(seed);
+        int pad = (int)(16000 * padSeconds), n = (int)(16000 * seconds);
+        var pcm = new byte[(pad * 2 + n) * 2];
+        double phase = 0;
+        for (int i = 0; i < pad * 2 + n; i++)
+        {
+            double v = (rnd.NextDouble() - 0.5) * 0.004;
+            int j = i - pad;
+            if (j >= 0 && j < n)
+            {
+                double t = (double)j / n, f = f0 + (f1 - f0) * t;
+                phase += 2 * Math.PI * f / 16000;
+                double env = Math.Sin(Math.PI * t) * (0.6 + 0.4 * Math.Abs(Math.Sin(Math.PI * 2 * t)));
+                v += gain * env * (Math.Sin(phase) + 0.5 * Math.Sin(2 * phase) + 0.25 * Math.Sin(3 * phase));
+            }
+            short s = (short)Math.Clamp(v * 32767, short.MinValue, short.MaxValue);
+            pcm[i * 2] = (byte)s; pcm[i * 2 + 1] = (byte)(s >> 8);
+        }
+        return pcm;
+    }
+
+    private static int Stream(TemplateWakeWordDetector d, byte[] audio)
+    {
+        int hits = 0;
+        void H(double _) => hits++;
+        d.WakeWordDetected += H;
+        d.Start();
+        for (int i = 0; i + 640 <= audio.Length; i += 640) d.Feed(audio[i..(i + 640)]);
+        d.WakeWordDetected -= H;
+        return hits;
+    }
+
+    [Fact]
+    public void Reported_false_wake_is_learned_persisted_and_cleared_on_retrain()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "gruby-wake-neg-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var samples = new[] { Glide(200, 420, 0.60, seed: 1), Glide(205, 410, 0.65, seed: 2), Glide(195, 430, 0.58, seed: 3) };
+            var d = new TemplateWakeWordDetector(dir) { Sensitivity = 0.8 };
+            Assert.True(d.Train(samples).ok);
+            // a sound close enough to wake him (stands in for a TV voice that keeps triggering)
+            var lookalike = Glide(210, 400, 0.62, gain: 0.2, seed: 9, padSeconds: 1.0);
+            Assert.True(Stream(d, lookalike) >= 1);
+            d.ReportFalseWake();
+            Assert.Equal(1, d.NegativeCount);
+            d.ResetBaseline();
+            Assert.Equal(0, Stream(d, lookalike));                   // same sound again: ignored now
+
+            var reloaded = new TemplateWakeWordDetector(dir) { Sensitivity = 0.8 };
+            Assert.Equal(1, reloaded.NegativeCount);
+            Assert.True(reloaded.Train(samples).ok);
+            Assert.Equal(0, reloaded.NegativeCount);
+            Assert.False(File.Exists(Path.Combine(dir, "negatives.json")));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Composite_forwards_false_wake_reports()
+    {
+        var a = new FakeWake(); var b = new FakeWake();
+        IWakeWordDetector c = new CompositeWakeWordDetector(a, b);
+        c.ReportFalseWake();
+        Assert.Equal(1, a.Reports); Assert.Equal(1, b.Reports);
+    }
+
+    private sealed class FakeWake : IWakeWordDetector
+    {
+        public int Reports;
+        public event Action<double>? WakeWordDetected { add { } remove { } }
+        public bool IsAvailable => true;
+        public string? UnavailableReason => null;
+        public double Sensitivity { get; set; }
+        public void Start() { }
+        public void Stop() { }
+        public void Feed(byte[] pcm16k) { }
+        public void ReportFalseWake() => Reports++;
+        public void Dispose() { }
+    }
+}
+
+public class CalculatorExtraTests
+{
+    [Theory]
+    [InlineData("2^-1", 0.5)]
+    [InlineData("3,5*2", 7)]
+    [InlineData("10 - -2", 12)]
+    [InlineData("2*-3", -6)]
+    public void More_cases(string expr, double expected) => Assert.Equal(expected, Gruby.Core.Tools.BuiltIn.Calculator.Evaluate(expr), 6);
+}
