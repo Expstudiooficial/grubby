@@ -280,6 +280,15 @@ public sealed class GrubyBrain : IAsyncDisposable
 
     /// <summary>The goal Gruby keeps working on until it's done or the user says stop (games, long jobs).</summary>
     public MissionRunner Missions { get; } = new();
+    private int _turnToolCalls;
+    private string? _lastUserAsk;
+    private string _nudgedFor = "";
+
+    /// <summary>Second player (songs Gruby performs over, ambience): its music level feeds the echo gate.</summary>
+    public ISoundPlayer? SidePlayer { get; set; }
+
+    /// <summary>Gruby's voice audio as it arrives (24 kHz PCM16), e.g. to record him singing.</summary>
+    public event Action<byte[]>? ModelAudio;
 
     private async Task DeactivateCoreAsync(string reason, bool summarize)
     {
@@ -459,8 +468,10 @@ public sealed class GrubyBrain : IAsyncDisposable
         _vad.Process(rms);
         var session = _session;
         if (session is null) return;
-        bool speaking = _speaker?.IsPlaying ?? false;
-        var forward = _echo.ShouldForward(rms, _speaker?.CurrentLevel ?? 0, speaking);
+        // A beat Gruby sings over counts as his own output too, so it isn't sent to the model as the user talking.
+        bool music = SidePlayer is { GatesMic: true, IsPlaying: true };
+        bool speaking = (_speaker?.IsPlaying ?? false) || music;
+        var forward = _echo.ShouldForward(rms, Math.Max(_speaker?.CurrentLevel ?? 0, music ? SidePlayer!.CurrentLevel : 0), speaking);
         // Substitute silence (same duration) when the frame is probably our own voice from the speakers.
         var frame = forward ? pcm16k : new byte[pcm16k.Length];
 
@@ -516,6 +527,7 @@ public sealed class GrubyBrain : IAsyncDisposable
     public void StopSpeaking()
     {
         _speaker?.Clear();
+        if (SidePlayer is { GatesMic: true }) SidePlayer.Stop(); // a song he's performing stops with him
         foreach (var c in _pendingCalls.Values) { try { c.Cancel(); } catch { } }
         _lease.Release("live");
         if (_active) SetState(BrainState.Listening);
@@ -525,6 +537,7 @@ public sealed class GrubyBrain : IAsyncDisposable
     {
         try { _input?.ReleaseAll(); } catch { }
         _speaker?.Clear();
+        try { SidePlayer?.Stop(); } catch { }
         _lease.ForceRelease();
         var n = _tasks.CancelAll("emergency stop");
         Raise($"Emergency stop: all automation halted{(n > 0 ? $", {n} task(s) cancelled" : "")}.", NoticeKind.Warning);
@@ -623,6 +636,7 @@ public sealed class GrubyBrain : IAsyncDisposable
                     Metrics.Complete("speech_end", "first_audio_after_user_turn_ms");
                 }
                 _speaker?.Enqueue(a.Pcm);
+                ModelAudio?.Invoke(a.Pcm);
                 _lastActivity = DateTimeOffset.Now;
                 if (State != BrainState.Speaking) SetState(BrainState.Speaking);
                 break;
@@ -654,6 +668,7 @@ public sealed class GrubyBrain : IAsyncDisposable
                 break;
             case ToolCallEvent tc:
                 _lastActivity = DateTimeOffset.Now;
+                Interlocked.Add(ref _turnToolCalls, tc.Calls.Count);
                 _ = HandleToolCallsAsync(tc.Calls);
                 break;
             case ToolCallCancellationEvent cancel:
@@ -834,6 +849,15 @@ public sealed class GrubyBrain : IAsyncDisposable
         catch (Exception ex) { Log.Error("brain", "Transcript write failed", ex); }
         if (u.Length > 0) { UserTranscript?.Invoke(u, true); Interlocked.Exchange(ref _unansweredAmbient, 0); }
         if (u.Length > 0 && Missions.Current is not null && MissionRunner.IsStop(u)) Missions.End("you said stop");
+        // Safety net: he said "sure / one sec / take your time" to a PC request but called no tool, so nothing happened.
+        int calls = Interlocked.Exchange(ref _turnToolCalls, 0);
+        if (u.Length > 0) _lastUserAsk = u;
+        if (g.Length > 0 && _lastUserAsk is { } ask && _settings().AllowDesktopControl && ActionNudge.ShouldNudge(ask, g, calls) && !_nudgedFor.Equals(ask))
+        {
+            _nudgedFor = ask;
+            DeliverEvent(ActionNudge.Text, wake: false);
+        }
+        if (calls > 0) _lastUserAsk = null;
         if (_ambientPending && g.Length > 0 && u.Length == 0)
         {
             lock (_ambientRemarks)
@@ -965,4 +989,27 @@ public sealed class GrubyBrain : IAsyncDisposable
         _idleTimer?.Dispose();
         if (_session is not null) await _session.DisposeAsync().ConfigureAwait(false);
     }
+}
+
+/// <summary>Catches "I'll do it" replies to PC requests that never called a tool.</summary>
+public static class ActionNudge
+{
+    private static readonly System.Text.RegularExpressions.Regex Command = new(
+        @"\b(click|press|tap|open|launch|start|play|pause|resume|skip|type|write|search|scroll|close|go to|select|drag|move|turn (on|off)|mute|unmute|" +
+        @"put on|switch to|minimi[sz]e|maximi[sz]e|download|install|send|fill|log ?in|sign ?in|navigate)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex Question = new(
+        @"^\s*(how|why|what|when|who|which|do you|did you|have you|is it|are you|should i|can i)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex Declined = new(
+        @"\b(can'?t|cannot|not allowed|won'?t|unable|blocked|excluded|need your|you need to|captcha|password|log ?in yourself)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    public const string Text =
+        "[GRUBY SYSTEM EVENT] You replied to the user's request but called no tool, so nothing happened on the PC. Do it now with your " +
+        "tools (look, then click/type/open), in this turn, without asking again or saying you'll do it. Don't mention this note.";
+
+    public static bool ShouldNudge(string userAsk, string grubyReply, int toolCalls) =>
+        toolCalls == 0 && Command.IsMatch(userAsk) && !Question.IsMatch(userAsk) &&
+        !grubyReply.TrimEnd().EndsWith('?') && !Declined.IsMatch(grubyReply);
 }

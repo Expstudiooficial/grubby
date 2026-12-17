@@ -77,7 +77,7 @@ public partial class DashboardWindow : Window
 
     private (RadioButton Nav, TabItem Tab)[] Pages => new[]
     {
-        (NavChat, ChatTab), (NavTasks, TasksTab), (NavMemory, MemoryTab), (NavUsage, UsageTab), (NavActivity, ActivityTab), (NavSettings, SettingsTab),
+        (NavChat, ChatTab), (NavTasks, TasksTab), (NavMemory, MemoryTab), (NavTools, ToolsTab), (NavUsage, UsageTab), (NavActivity, ActivityTab), (NavSettings, SettingsTab),
     };
 
     private void Nav_Checked(object s, RoutedEventArgs e)
@@ -126,6 +126,7 @@ public partial class DashboardWindow : Window
         if (which.StartsWith("tasks")) { TasksTab.IsSelected = true; var id = which.Contains(':') ? which[(which.IndexOf(':') + 1)..] : null;
             LoadTasks(); LoadAutomations(); if (id is not null) TaskGrid.SelectedItem = TaskGrid.Items.Cast<AgentTask>().FirstOrDefault(t => t.Id == id); }
         else if (which == "settings") SettingsTab.IsSelected = true;
+        else if (which == "tools") ToolsTab.IsSelected = true;
         else if (which == "chat") ChatTab.IsSelected = true;
     }
 
@@ -134,6 +135,7 @@ public partial class DashboardWindow : Window
         if (ChatTab.IsSelected) LoadChat();
         else if (TasksTab.IsSelected) { LoadTasks(); LoadAutomations(); }
         else if (MemoryTab.IsSelected) LoadMemories();
+        else if (ToolsTab.IsSelected) BuildTools();
         else if (UsageTab.IsSelected) LoadUsage();
         else if (ActivityTab.IsSelected) LoadActivity();
     }
@@ -583,23 +585,6 @@ public partial class DashboardWindow : Window
         Combo(p, "Profanity", Enum.GetNames<ProfanityLevel>(), e.Profanity.ToString(), v => e.Profanity = Enum.Parse<ProfanityLevel>(v));
         Text(p, "Your name (optional)", e.UserName ?? "", v => e.UserName = v.Length == 0 ? null : v);
         Text(p, "Language code (blank = follow you)", e.LanguageCode ?? "", v => e.LanguageCode = v.Length == 0 ? null : v);
-
-        p = Section("Custom tools");
-        Hint(p, "Make your own tools: just ask Gruby (\"make a tool that searches my school site for {topic}\"), or drop JSON files in the folder. " +
-                "Kinds: open (a link with {placeholders}), recipe (steps Gruby follows), command (PowerShell, asks you first), http (reads a URL).");
-        var tools = _host.CustomTools.All();
-        Hint(p, tools.Count == 0 ? "No custom tools yet." : "Yours: " + string.Join(", ", tools.Select(t => t.Name)));
-        var openTools = new Button { Content = "Open custom tools folder", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
-        openTools.Click += (_, _) =>
-        {
-            try
-            {
-                _host.CustomTools.WriteExample();
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_host.CustomTools.Folder) { UseShellExecute = true });
-            }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Gruby"); }
-        };
-        p.Children.Add(openTools);
 
         p = Section("Conversation");
         Combo(p, "Chats", new[] { "One ongoing chat (recommended)", "New chat each time" }, e.ChatMode == ChatMode.OneChat ? "One ongoing chat (recommended)" : "New chat each time",

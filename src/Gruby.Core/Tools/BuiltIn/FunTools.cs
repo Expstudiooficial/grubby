@@ -21,6 +21,51 @@ public static class FunTools
         /// <summary>True while a conversation is running (the speaker is live).</summary>
         public Func<bool> ConversationActive { get; init; } = () => false;
         public required Func<string> SongsFolder { get; init; }
+        /// <summary>Listen to Gruby's voice while he sings (dispose to stop): his performance goes into the saved song.</summary>
+        public Func<Action<byte[]>, IDisposable>? TapGrubyVoice { get; init; }
+        public Action<string>? Notify { get; init; }
+    }
+
+    /// <summary>Places Gruby's streamed voice on the song's timeline, the way the speaker plays it (queued, back to back).</summary>
+    internal sealed class LiveRecorder
+    {
+        private readonly System.Diagnostics.Stopwatch _sw = System.Diagnostics.Stopwatch.StartNew();
+        private readonly List<(long at, byte[] pcm)> _chunks = new();
+        private long _cursor;
+        private readonly Func<long>? _clock;
+
+        public LiveRecorder(Func<long>? clockSamples = null) { _clock = clockSamples; }
+
+        public void Add(byte[] pcm)
+        {
+            lock (_chunks)
+            {
+                long now = _clock?.Invoke() ?? (long)(_sw.Elapsed.TotalSeconds * Synth.Rate);
+                long at = Math.Max(now, _cursor);
+                _chunks.Add((at, pcm));
+                _cursor = at + pcm.Length / 2;
+            }
+        }
+
+        public int Count { get { lock (_chunks) return _chunks.Count; } }
+
+        /// <summary>Beat + voice, ready to save.</summary>
+        public float[] MixOver(float[] beat, double beatGain)
+        {
+            lock (_chunks)
+            {
+                long end = Math.Max(beat.Length, _chunks.Count == 0 ? 0 : _chunks.Max(c => c.at + c.pcm.Length / 2));
+                var o = new float[end];
+                for (int i = 0; i < beat.Length; i++) o[i] = (float)(beat[i] * beatGain);
+                foreach (var (at, pcm) in _chunks)
+                    for (int i = 0; i < pcm.Length / 2; i++)
+                    {
+                        long j = at + i;
+                        if (j < o.Length) o[j] += BitConverter.ToInt16(pcm, i * 2) / 32768f;
+                    }
+                return o;
+            }
+        }
     }
 
     private static CancellationTokenSource? _loopTimer;
@@ -69,15 +114,17 @@ public static class FunTools
         {
             Name = "sing",
             Description =
-                "Sing a song: Gruby's voice sings the lyrics on a melody that goes up and down, over a backing band (guitar/keys, bass, drums), " +
-                "and the song is saved as a .wav in Music\\Gruby Songs. Use when the user asks you to sing, make a song, a jingle, a birthday " +
-                "song, a diss track, a lullaby… Write the lyrics yourself unless they give them: 2-8 short lines, rhyming, about the topic. " +
-                "Styles: " + styleList + ". Runs on this PC (no API use). After calling, stay quiet until the song ends.",
+                "Sing a song over a real backing band (guitar/keys, bass, drums) made on this PC. By default YOU perform it with your own " +
+                "voice: the beat starts and you sing the lyrics right away, really singing (melody up and down, long vowels, on the beat). " +
+                "voice=robot makes an autotuned robot singer do it instead. The finished song is saved as a .wav in Music\\Gruby Songs. " +
+                "Use for songs, jingles, birthday songs, diss tracks, lullabies, raps. Write the lyrics yourself unless the user gives them: " +
+                "4-8 short rhyming lines with a hook. Styles: " + styleList + ".",
             Parameters = Schema.Object()
                 .Str("lyrics", "The lyrics, one line per line (max ~16 lines).", required: true)
                 .Str("style", "Music style.", enumValues: styleNames)
                 .Int("bpm", "Tempo (optional).", min: 50, max: 180)
-                .Str("title", "Song title (for the file name).").Build(),
+                .Str("title", "Song title (for the file name).")
+                .Str("voice", "gruby (you sing it live, default) | robot (autotuned robot singer)", enumValues: new[] { "gruby", "robot" }).Build(),
             Audience = ToolAudience.Live,
             BaseRisk = RiskLevel.Safe,
             Timeout = TimeSpan.FromSeconds(90),
@@ -86,23 +133,52 @@ public static class FunTools
                 var lyrics = a.Str("lyrics").Trim();
                 if (lyrics.Length == 0) return ToolResult.Fail("Give the lyrics (write them yourself if the user didn't).");
                 if (lyrics.Length > 1200) lyrics = lyrics[..1200];
-                var voice = p.Voice;
-                var song = await Task.Run(() => SongMaker.Make(lyrics, a.StrOrNull("style"), a.ContainsKey("bpm") ? (int)a.Int("bpm") : null,
-                    voice: voice is null ? null : voice.Render), ctx.CancellationToken);
-                string? saved = null;
-                try
+                var title = a.StrOrNull("title") ?? string.Join(" ", lyrics.Split(new[] { ' ', '\n' }, StringSplitOptions.RemoveEmptyEntries).Take(4));
+                var file = Path.Combine(p.SongsFolder(), $"{SafeFileName(title)} ({DateTime.Now:yyyy-MM-dd HH-mm}).wav");
+                int? bpm = a.ContainsKey("bpm") ? (int)a.Int("bpm") : null;
+                bool live = (a.StrOrNull("voice") ?? p.Settings().SingVoice) != "robot" && p.ConversationActive() && p.Player is not null && p.TapGrubyVoice is not null;
+                if (live)
                 {
-                    var title = a.StrOrNull("title") ?? string.Join(" ", lyrics.Split(new[] { ' ', '\n' }, StringSplitOptions.RemoveEmptyEntries).Take(4));
-                    saved = Path.Combine(p.SongsFolder(), $"{SafeFileName(title)} ({DateTime.Now:yyyy-MM-dd HH-mm}).wav");
-                    Synth.WriteWav(saved, Synth.ToPcm16(song.Samples, 0.9));
+                    // Gruby performs it himself over the beat; his voice is recorded into the saved song.
+                    var beat = await Task.Run(() => SongMaker.Make(lyrics, a.StrOrNull("style"), bpm, vocals: false), ctx.CancellationToken);
+                    const double beatGain = 0.5;
+                    var rec = new LiveRecorder();
+                    var tap = p.TapGrubyVoice!(rec.Add);
+                    p.Player!.Play(Synth.ToPcm16(beat.Samples, 0.9 * Volume(p) * beatGain), loop: false, gateMic: true);
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(beat.Seconds + 4));
+                        tap.Dispose();
+                        if (rec.Count == 0) return;
+                        try
+                        {
+                            Synth.WriteWav(file, Synth.ToPcm16(rec.MixOver(beat.Samples, beatGain), 0.9));
+                            p.Notify?.Invoke("🎵 Saved the song: " + Path.GetFileName(file));
+                        }
+                        catch (IOException) { }
+                    });
+                    return ToolResult.Success(new JsonObject
+                    {
+                        ["status"] = "the beat is playing", ["style"] = beat.Style.Name, ["bpm"] = beat.Bpm, ["key"] = beat.Key,
+                        ["seconds"] = Math.Round(beat.Seconds), ["saving_to"] = file,
+                        ["now"] = $"SING IT NOW with your own voice, starting right away: really sing, not talk. Melody going up and down, " +
+                                  $"stretch the long words, keep the rhythm on the beat ({beat.Bpm} bpm), line by line, with energy and feeling " +
+                                  $"({beat.Style.Vibe}). Sing exactly these lyrics, nothing before them; a quick ad-lib at the end is fine:\n{lyrics}",
+                    });
                 }
-                catch { saved = null; }
+                var voice = p.Voice;
+                var song = await Task.Run(() => SongMaker.Make(lyrics, a.StrOrNull("style"), bpm,
+                    voice: voice is null ? null : voice.RenderLine), ctx.CancellationToken);
+                string? saved = null;
+                try { Synth.WriteWav(file, Synth.ToPcm16(song.Samples, 0.9)); saved = file; }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
                 var status = Play(p, song.Samples);
                 return ToolResult.Success(new JsonObject
                 {
                     ["status"] = status, ["seconds"] = Math.Round(song.Seconds), ["style"] = song.Style.Name, ["bpm"] = song.Bpm, ["key"] = song.Key,
-                    ["voice"] = voice is null ? "synth ooh (no speech voice available)" : "Gruby's voice",
-                    ["saved"] = saved,
+                    ["voice"] = voice is null ? "synth ooh (no speech voice available)" : "robot singer (autotuned)",
+                    ["saved_to"] = saved,
                     ["note"] = $"The song is playing now ({Math.Round(song.Seconds)} s). Don't talk over it; after it ends, one short line.",
                 });
             },

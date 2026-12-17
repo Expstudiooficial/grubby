@@ -52,16 +52,25 @@ public static class Synth
         return o;
     }
 
-    /// <summary>Piano-ish: decaying harmonics.</summary>
+    /// <summary>Piano-ish: decaying harmonics (rotating phasors: no sin/exp per sample).</summary>
     public static float[] Keys(double hz, double seconds)
     {
         var o = Buf(seconds);
-        for (int i = 0; i < o.Length; i++)
+        for (int k = 1; k <= 6; k++)
         {
-            double t = (double)i / Rate, v = 0;
-            for (int k = 1; k <= 6; k++) v += Math.Sin(2 * Math.PI * hz * k * t) / Math.Pow(k, 1.6) * Math.Exp(-t * (1.2 + k * 0.9));
-            o[i] = (float)(v * 0.5 * Math.Min(1, t / 0.004));
+            double w = 2 * Math.PI * hz * k / Rate;
+            if (w >= Math.PI) break;
+            double cw = Math.Cos(w), sw = Math.Sin(w), re = 1, im = 0;
+            double amp = 0.5 / Math.Pow(k, 1.6), decay = Math.Exp(-(1.2 + k * 0.9) / Rate);
+            for (int i = 0; i < o.Length; i++)
+            {
+                double nr = re * cw - im * sw; im = re * sw + im * cw; re = nr;
+                o[i] += (float)(im * amp);
+                amp *= decay;
+            }
         }
+        int att = (int)(0.004 * Rate);
+        for (int i = 0; i < Math.Min(att, o.Length); i++) o[i] *= (float)i / att;
         Fade(o);
         return o;
     }
@@ -78,16 +87,23 @@ public static class Synth
         return o;
     }
 
-    /// <summary>Soft synth pad/lead: a few harmonics, slow attack.</summary>
+    /// <summary>Soft synth pad/lead: a few slightly detuned harmonics, slow attack.</summary>
     public static float[] Pad(double hz, double seconds, double attack = 0.08)
     {
         var o = Buf(seconds);
-        for (int i = 0; i < o.Length; i++)
+        for (int k = 1; k <= 5; k++)
         {
-            double t = (double)i / Rate, v = 0;
-            for (int k = 1; k <= 5; k++) v += Math.Sin(2 * Math.PI * hz * k * t * (1 + 0.0015 * k)) / k;
-            o[i] = (float)(v * 0.3 * Math.Min(1, t / attack));
+            double w = 2 * Math.PI * hz * k * (1 + 0.0015 * k) / Rate;
+            if (w >= Math.PI) break;
+            double cw = Math.Cos(w), sw = Math.Sin(w), re = 1, im = 0, amp = 0.3 / k;
+            for (int i = 0; i < o.Length; i++)
+            {
+                double nr = re * cw - im * sw; im = re * sw + im * cw; re = nr;
+                o[i] += (float)(im * amp);
+            }
         }
+        int att = Math.Max(1, (int)(attack * Rate));
+        for (int i = 0; i < Math.Min(att, o.Length); i++) o[i] *= (float)i / att;
         Fade(o, 0.01, 0.08);
         return o;
     }
@@ -149,44 +165,99 @@ public static class Synth
 
     // ------------------------------------------------------------------ drums
 
+    private static readonly Dictionary<string, float[]> DrumCache = new();
+
+    /// <summary>Punchy kick: pitch-swept body, a click on top, gently saturated.</summary>
     public static float[] Kick()
     {
-        var o = Buf(0.35);
-        double phase = 0;
-        for (int i = 0; i < o.Length; i++)
+        lock (DrumCache)
         {
-            double t = (double)i / Rate;
-            phase += (45 + 90 * Math.Exp(-t * 35)) / Rate;
-            o[i] = (float)(Math.Sin(2 * Math.PI * phase) * Math.Exp(-t * 9));
+            if (DrumCache.TryGetValue("kick", out var c)) return c;
+            var o = Buf(0.42);
+            double phase = 0;
+            for (int i = 0; i < o.Length; i++)
+            {
+                double t = (double)i / Rate;
+                phase += (48 + 110 * Math.Exp(-t * 40)) / Rate;
+                double body = Math.Sin(2 * Math.PI * phase) * Math.Exp(-t * 7.5);
+                double click = Math.Sin(2 * Math.PI * 1800 * t) * Math.Exp(-t * 600) * 0.4;
+                o[i] = (float)Math.Tanh((body + click) * 1.8) * 0.9f;
+            }
+            return DrumCache["kick"] = o;
         }
-        return o;
     }
 
-    public static float[] Snare(Random rnd)
+    /// <summary>Snare: tuned body + band-passed noise "rattle".</summary>
+    public static float[] Snare(Random rnd, bool soft = false)
     {
-        var o = Buf(0.22);
-        float prev = 0;
+        var o = Buf(0.28);
+        var bp = Biquad.BandPass(soft ? 2500 : 3800, 0.7);
         for (int i = 0; i < o.Length; i++)
         {
             double t = (double)i / Rate;
-            float n = (float)(rnd.NextDouble() * 2 - 1), hp = n - prev; prev = n;
-            o[i] = (float)(hp * 0.55 * Math.Exp(-t * 20) + 0.45 * Math.Sin(2 * Math.PI * 190 * t) * Math.Exp(-t * 32));
+            float n = (float)(rnd.NextDouble() * 2 - 1);
+            double body = (Math.Sin(2 * Math.PI * 185 * t) + 0.5 * Math.Sin(2 * Math.PI * 330 * t)) * Math.Exp(-t * 28);
+            o[i] = (float)(bp.Next(n) * 1.3 * Math.Exp(-t * (soft ? 26 : 17)) + body * (soft ? 0.25 : 0.4));
         }
         return o;
     }
 
+    /// <summary>Clap: three quick noise bursts and a tail.</summary>
+    public static float[] Clap(Random rnd)
+    {
+        var o = Buf(0.3);
+        var bp = Biquad.BandPass(1500, 0.8);
+        for (int i = 0; i < o.Length; i++)
+        {
+            double t = (double)i / Rate;
+            double env = 0;
+            foreach (var at in new[] { 0.0, 0.011, 0.022 }) if (t >= at) env = Math.Max(env, Math.Exp(-(t - at) * 140));
+            env = Math.Max(env, t >= 0.03 ? Math.Exp(-(t - 0.03) * 14) * 0.6 : 0);
+            o[i] = (float)(bp.Next((float)(rnd.NextDouble() * 2 - 1)) * env * 1.6);
+        }
+        return o;
+    }
+
+    /// <summary>Hi-hat: high-passed noise (closed by default; len &gt; 0.1 = open).</summary>
     public static float[] Hat(Random rnd, double len = 0.05)
     {
         var o = Buf(len);
-        float prev = 0;
+        var hp = Biquad.HighPass(7500, 0.8);
         for (int i = 0; i < o.Length; i++)
         {
             double t = (double)i / Rate;
-            float n = (float)(rnd.NextDouble() * 2 - 1), hp = n - prev; prev = n;
-            o[i] = (float)(hp * 0.35 * Math.Exp(-t * (len > 0.1 ? 9 : 75)));
+            o[i] = (float)(hp.Next((float)(rnd.NextDouble() * 2 - 1)) * 0.55 * Math.Exp(-t * (len > 0.1 ? 9 : 70)));
         }
         return o;
     }
+
+    public static float[] Crash(Random rnd)
+    {
+        var o = Buf(1.8);
+        var hp = Biquad.HighPass(4500, 0.6);
+        for (int i = 0; i < o.Length; i++)
+        {
+            double t = (double)i / Rate;
+            o[i] = (float)(hp.Next((float)(rnd.NextDouble() * 2 - 1)) * 0.5 * Math.Exp(-t * 2.4) * Math.Min(1, t / 0.002));
+        }
+        return o;
+    }
+
+    /// <summary>Acoustic/electric guitar string: Karplus-Strong with a pick-position comb and body warmth.</summary>
+    public static float[] Guitar(double hz, double seconds, Random rnd, bool distorted = false)
+    {
+        var o = Pluck(hz, seconds, rnd, distorted ? 0.998 : 0.9965);
+        int pick = Math.Max(1, (int)(Rate / hz * 0.18));
+        var picked = new float[o.Length];
+        for (int i = 0; i < o.Length; i++) picked[i] = o[i] - (i >= pick ? o[i - pick] * 0.6f : 0);
+        if (distorted) for (int i = 0; i < picked.Length; i++) picked[i] = (float)Math.Tanh(picked[i] * 5) * 0.5f;
+        var body = Biquad.Peak(220, 4, 1.2);
+        var tone = Biquad.LowPass(distorted ? 4200 : 5500);
+        for (int i = 0; i < picked.Length; i++) picked[i] = tone.Next(body.Next(picked[i]));
+        return picked;
+    }
+
+    public static void FadeEdges(float[] x, double inSec, double outSec) => Fade(x, inSec, outSec);
 
     public static float[] Tom(double from, double to, double seconds = 0.25)
     {
@@ -446,7 +517,7 @@ public static class Synth
 
     public static void WriteWav(string path, byte[] pcm16, int rate = Rate)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
         using var f = File.Create(path);
         using var w = new BinaryWriter(f);
         w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + pcm16.Length); w.Write(Encoding.ASCII.GetBytes("WAVE"));
@@ -540,6 +611,9 @@ public static class Synth
     }
 }
 
+/// <summary>A spoken line and where each word sits in it (sample offsets).</summary>
+public sealed record VoiceLine(float[] Samples, IReadOnlyList<(string Word, int Start, int End)> Words);
+
 /// <summary>A note sequence like "C4 E4 G4:2 - C5+E5+G5:2" (notes, :beats, - or r = rest, + = chord).</summary>
 public static class NoteParser
 {
@@ -630,14 +704,18 @@ public static class SongMaker
         public required int Bpm { get; init; }
         public required string Key { get; init; }
         public required List<SungNote> Melody { get; init; }
+        /// <summary>Length of the instrumental intro (Gruby starts singing after it).</summary>
+        public double IntroSeconds { get; init; }
         public double Seconds => Samples.Length / (double)Synth.Rate;
     }
 
     private static readonly string[] KeyNames = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
 
-    /// <summary>Compose and render. <paramref name="voice"/> speaks one word (24 kHz mono); null = an "ooh" synth voice sings.
+    /// <summary>Compose and render. <paramref name="voice"/> sings a whole line (Windows speech voice, autotuned here); null = an
+    /// "ooh" synth voice. <paramref name="vocals"/> false = backing track only (Gruby performs it live with his own voice).
     /// Empty lyrics = instrumental of <paramref name="instrumentalBars"/> bars.</summary>
-    public static Song Make(string lyrics, string? styleName, int? bpm = null, int seed = 0, Func<string, float[]?>? voice = null, int instrumentalBars = 8)
+    public static Song Make(string lyrics, string? styleName, int? bpm = null, int seed = 0, Func<string, VoiceLine?>? voice = null,
+        int instrumentalBars = 8, bool vocals = true)
     {
         var style = FindStyle(styleName);
         int tempo = Math.Clamp(bpm ?? style.Bpm, 50, 180);
@@ -646,18 +724,23 @@ public static class SongMaker
         int keyRoot = 60 + keyOffsets[rnd.Next(keyOffsets.Length)];
         double spb = 60.0 / tempo;
 
-        // ---- melody from lyrics: one line = a phrase of whole bars
-        var lines = Regex.Split(lyrics.Trim(), @"\r?\n|(?<=[.!?;])\s+").Select(l => l.Trim()).Where(l => l.Length > 0).Take(16).ToList();
+        // ---- melody from lyrics: one line = a phrase of whole bars; lines 1&3 and 2&4 share a tune (that's what makes it catchy)
+        var lines = SplitLines(lyrics);
         var melody = new List<SungNote>();
+        var lineWords = new List<(int first, int count)>();
+        var tunes = new Dictionary<int, List<int>>();
         double beat = 4; // one bar of intro
         int scaleIdx = 2; // start on the third
         int lastStep = 1;
         int lineNo = 0;
         foreach (var line in lines)
         {
-            var words = Regex.Matches(line, @"[\p{L}\p{N}']+").Select(m => m.Value).Take(24).ToList();
+            var words = Words(line);
             if (words.Count == 0) continue;
             double start = beat;
+            tunes.TryGetValue(lineNo % 2, out var tune);
+            var thisTune = new List<int>();
+            lineWords.Add((melody.Count, words.Count));
             for (int wi = 0; wi < words.Count; wi++)
             {
                 double len = Syllables(words[wi]) * style.SyllableBeats;
@@ -671,6 +754,7 @@ public static class SongMaker
                     int prefer = lineNo % 2 == 1 ? chordDeg % 7 : -1;
                     scaleIdx = tones.OrderBy(t => (t % 7 == prefer ? -3 : 0) + Math.Abs(t - scaleIdx) + Math.Abs(t - 4) * 0.5).First();
                 }
+                else if (tune is not null && wi < tune.Count - 1) scaleIdx = tune[wi]; // repeat the earlier line's tune
                 else
                 {
                     int step = rnd.Next(5) - 2; // -2..+2 scale steps
@@ -682,130 +766,220 @@ public static class SongMaker
                     }
                     if (scaleIdx >= 7) step = -1 - rnd.Next(2);      // pull back toward the middle
                     else if (scaleIdx <= 1) step = 1 + rnd.Next(2);
-                    if (step == 0 && lastStep == 0) step = rnd.Next(2) == 0 ? -1 : 1; // no three same notes in a row
+                    if (step == 0 && lastStep == 0) step = rnd.Next(2) == 0 ? -1 : 1;
                     lastStep = step;
                     scaleIdx += step;
                 }
                 scaleIdx = Math.Clamp(scaleIdx, 0, 9);
                 if (melody.Count >= 2 && melody[^1].Midi == melody[^2].Midi && Degree(keyRoot, scaleIdx) == melody[^1].Midi)
                     scaleIdx += scaleIdx >= 5 ? -1 : 1; // never three same notes in a row
+                thisTune.Add(scaleIdx);
                 melody.Add(new SungNote(words[wi], Degree(keyRoot, scaleIdx), beat, len));
                 beat += len;
             }
+            tunes.TryAdd(lineNo % 2, thisTune);
             beat = start + Math.Ceiling((beat - start + 0.5) / 4) * 4; // round the phrase up to whole bars
             lineNo++;
         }
         double totalBeats = melody.Count == 0 ? 4 + Math.Clamp(instrumentalBars, 1, 64) * 4 : beat + 4; // + outro bar
         int bars = (int)Math.Ceiling(totalBeats / 4);
-        var mixBuf = new float[(int)((bars * 4 * spb + 2.5) * Synth.Rate)];
-        int At(double b) => (int)(b * spb * Synth.Rate);
+        int len0 = (int)((bars * 4 * spb + 3) * Synth.Rate);
+        var drums = new float[len0];
+        var music = new float[len0];
+        var bassBuf = new float[len0];
+        int At(double b) => (int)((b * spb + (rnd.NextDouble() - 0.5) * 0.008) * Synth.Rate); // a little human timing
 
-        // ---- backing
+        // ---- arrangement: intro (light), verse (first half), chorus (second half: full band + pad + crash), outro
+        int songBars = bars - 1;
         for (int bar = 0; bar < bars; bar++)
         {
-            bool outro = bar == bars - 1 && melody.Count > 0;
+            bool intro = bar == 0, outro = bar == bars - 1 && melody.Count > 0;
+            bool chorus = !intro && !outro && (melody.Count == 0 ? bar >= bars / 2 : bar >= songBars / 2 + 1);
+            bool fill = !outro && (bar % 4 == 3 || bar == songBars - 1);
             int deg = outro ? 0 : style.Chords[bar % style.Chords.Length];
-            var chord = Chord(keyRoot - 12, deg, seventh: style.Name == "chill");
+            var chord = Chord(keyRoot - 12, deg, seventh: style.Name is "chill" or "sad");
             double b0 = bar * 4;
+
             // bass
-            if (style.Instrument != "musicbox")
+            if (style.Instrument != "musicbox" && !intro)
             {
                 bool eight = style.Drums == "trap";
-                double[] bassBeats = outro ? new[] { 0.0 } : style.Drums switch { "rock" => new[] { 0.0, 1, 2, 3 }, "campfire" => new[] { 0.0, 2 }, "trap" => new[] { 0.0, 2.5 }, _ => new[] { 0.0, 2 } };
-                foreach (var bb in bassBeats) Synth.Mix(mixBuf, At(b0 + bb), Synth.Bass(Synth.Hz(chord[0] - 12), spb * (outro ? 4 : eight ? 2.5 : 1.9), eight), 0.42);
+                double[] bassBeats = outro ? new[] { 0.0 } : style.Drums switch
+                {
+                    "rock" => new[] { 0.0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5 },
+                    "campfire" => new[] { 0.0, 2 },
+                    "trap" => new[] { 0.0, 2.5 },
+                    "pop" => new[] { 0.0, 1.5, 2, 3.5 },
+                    _ => new[] { 0.0, 2 },
+                };
+                foreach (var bb in bassBeats)
+                {
+                    int note = chord[0] - 12 + (style.Drums == "pop" && bb == 3.5 ? 7 : 0);
+                    double dur = outro ? 4 : eight ? 2.4 : style.Drums == "rock" ? 0.45 : 1.4;
+                    Synth.Mix(bassBuf, At(b0 + bb), Synth.Bass(Synth.Hz(note), spb * dur, eight), 0.5);
+                }
             }
+
             // chords
             switch (style.Instrument)
             {
                 case "guitar" or "crunch":
                 {
-                    double[] strums = outro ? new[] { 0.0 } : style.Drums == "campfire" ? new[] { 0.0, 1, 1.5, 2, 3, 3.5 } : new[] { 0.0, 1, 1.5, 2.5, 3, 3.5 };
+                    double[] strums = outro || intro && style.Drums != "campfire" ? new[] { 0.0, 2 }
+                        : style.Drums == "campfire" ? new[] { 0.0, 1, 1.5, 2.5, 3, 3.5 } : new[] { 0.0, 0.75, 1.5, 2, 2.5, 3.25 };
                     foreach (var sb in strums)
                     {
-                        bool down = Math.Abs(sb % 1) < 0.01;
-                        var notes = style.Instrument == "crunch" ? new[] { chord[0], chord[0] + 7, chord[0] + 12 } : chord.Concat(new[] { chord[0] + 12 }).ToArray();
+                        bool down = Math.Abs(sb % 1) < 0.01 || sb == 0.75 || sb == 3.25;
+                        var notes = style.Instrument == "crunch" ? new[] { chord[0], chord[0] + 7, chord[0] + 12 } : Voicing(chord);
                         if (!down) notes = notes.Reverse().ToArray();
+                        double vel = (down ? 0.15 : 0.09) * (0.85 + rnd.NextDouble() * 0.3);
                         for (int n = 0; n < notes.Length; n++)
-                            Synth.Mix(mixBuf, At(b0 + sb) + n * (int)(0.012 * Synth.Rate),
-                                Synth.Pluck(Synth.Hz(notes[n]), spb * (outro ? 4 : 1.2), rnd, 0.996, style.Instrument == "crunch" ? 0.8 : 0), down ? 0.16 : 0.1);
+                            Synth.Mix(music, At(b0 + sb) + n * (int)((down ? 0.011 : 0.007) * Synth.Rate),
+                                Synth.Guitar(Synth.Hz(notes[n]), spb * (outro ? 4 : 1.3), rnd, style.Instrument == "crunch"), vel);
                     }
                     break;
                 }
                 case "keys":
-                    foreach (var n in chord) Synth.Mix(mixBuf, At(b0), Synth.Keys(Synth.Hz(n + 12), spb * 4), 0.16);
-                    if (!outro) foreach (var n in chord) Synth.Mix(mixBuf, At(b0 + 2.5), Synth.Keys(Synth.Hz(n + 12), spb * 1.5), 0.08);
+                    foreach (var n in Voicing(chord)) Synth.Mix(music, At(b0), Synth.Keys(Synth.Hz(n + 12), spb * 4), 0.13);
+                    if (!outro && !intro) foreach (var n in Voicing(chord)) Synth.Mix(music, At(b0 + 2.5), Synth.Keys(Synth.Hz(n + 12), spb * 1.5), 0.07);
                     break;
                 case "keys_arp":
                 case "musicbox":
                 {
-                    int[] pattern = { 0, 1, 2, 1, 0, 1, 2, 1 };
-                    for (int s = 0; s < (outro ? 1 : 8); s++)
+                    int[] pattern = { 0, 1, 2, 3, 2, 1, 2, 1 };
+                    var arp = chord.Length > 3 ? chord : chord.Append(chord[0] + 12).ToArray();
+                    for (int s2 = 0; s2 < (outro ? 1 : 8); s2++)
                     {
-                        int n = chord[pattern[s]] + 12;
-                        var tone = style.Instrument == "musicbox" ? Synth.MusicBox(Synth.Hz(n + 12), spb * 1.5) : Synth.Keys(Synth.Hz(n), spb * 1.5);
-                        Synth.Mix(mixBuf, At(b0 + s * 0.5), tone, 0.18);
+                        int n = arp[pattern[s2] % arp.Length] + 12;
+                        var tone = style.Instrument == "musicbox" ? Synth.MusicBox(Synth.Hz(n + 12), spb * 1.5) : Synth.Keys(Synth.Hz(n), spb * 1.8);
+                        Synth.Mix(music, At(b0 + s2 * 0.5), tone, 0.16 * (s2 % 2 == 0 ? 1 : 0.8));
                     }
-                    if (style.Instrument == "keys_arp") Synth.Mix(mixBuf, At(b0), Synth.Keys(Synth.Hz(chord[0]), spb * 4), 0.12);
+                    if (style.Instrument == "keys_arp") Synth.Mix(music, At(b0), Synth.Keys(Synth.Hz(chord[0]), spb * 4), 0.11);
                     break;
                 }
                 case "synth":
-                    for (int s = 0; s < (outro ? 1 : 8); s++)
-                        Synth.Mix(mixBuf, At(b0 + s * 0.5), Synth.Pluck(Synth.Hz(chord[s % 3] + 24), spb * 0.6, rnd, 0.993), 0.12);
-                    Synth.Mix(mixBuf, At(b0), Synth.Pad(Synth.Hz(chord[0] + 12), spb * 4), 0.08);
+                    for (int s2 = 0; s2 < (outro ? 1 : 8); s2++)
+                        Synth.Mix(music, At(b0 + s2 * 0.5), Synth.Pluck(Synth.Hz(chord[s2 % 3] + 24), spb * 0.6, rnd, 0.993), 0.11);
                     break;
             }
+            // pad: the chorus lifts
+            if ((chorus || style.Instrument == "synth") && !outro)
+                foreach (var n in Voicing(chord)) Synth.Mix(music, At(b0), Synth.Pad(Synth.Hz(n + 12), spb * 4.1, 0.25), 0.045);
+
             // drums
-            if (bar == 0 && melody.Count > 0 && style.Drums != "none") { Synth.Mix(mixBuf, At(b0 + 3), Synth.Snare(rnd), 0.2); Synth.Mix(mixBuf, At(b0 + 3.5), Synth.Snare(rnd), 0.3); continue; }
-            if (outro) { if (style.Drums != "none") { Synth.Mix(mixBuf, At(b0), Synth.Kick(), 0.6); Synth.Mix(mixBuf, At(b0), Synth.Hat(rnd, 1.2), 0.8); } continue; }
+            if (style.Drums == "none") continue;
+            if (intro && melody.Count > 0)
+            {
+                Synth.Mix(drums, At(b0), Synth.Kick(), 0.5);
+                foreach (var h in new[] { 0.0, 1, 2, 3 }) Synth.Mix(drums, At(b0 + h), Synth.Hat(rnd), 0.3);
+                Synth.Mix(drums, At(b0 + 3), Synth.Snare(rnd), 0.25); Synth.Mix(drums, At(b0 + 3.5), Synth.Snare(rnd), 0.35);
+                continue;
+            }
+            if (outro) { Synth.Mix(drums, At(b0), Synth.Kick(), 0.6); Synth.Mix(drums, At(b0), Synth.Crash(rnd), 0.5); continue; }
+            if (chorus && (bar == songBars / 2 + 1 || melody.Count == 0 && bar == bars / 2)) Synth.Mix(drums, At(b0), Synth.Crash(rnd), 0.45);
             switch (style.Drums)
             {
                 case "pop" or "rock" or "campfire":
-                    double[] kicks = style.Drums == "rock" ? new[] { 0.0, 1.5, 2 } : style.Drums == "campfire" ? new[] { 0.0, 2 } : new[] { 0.0, 2, 2.5 };
-                    foreach (var k in kicks) Synth.Mix(mixBuf, At(b0 + k), Synth.Kick(), 0.55);
-                    foreach (var sn in new[] { 1.0, 3 }) Synth.Mix(mixBuf, At(b0 + sn), Synth.Snare(rnd), style.Drums == "campfire" ? 0.2 : 0.4);
-                    for (double h = 0; h < 4; h += 0.5) Synth.Mix(mixBuf, At(b0 + h), Synth.Hat(rnd), h % 1 == 0 ? 0.35 : 0.22);
+                {
+                    double[] kicks = style.Drums == "rock" ? new[] { 0.0, 1.5, 2, 2.75 } : style.Drums == "campfire" ? new[] { 0.0, 2 } : new[] { 0.0, 1.75, 2, 2.5 };
+                    foreach (var k in kicks) Synth.Mix(drums, At(b0 + k), Synth.Kick(), 0.6);
+                    bool clap = style.Drums == "pop";
+                    foreach (var sn in new[] { 1.0, 3 }) Synth.Mix(drums, At(b0 + sn), clap && chorus ? Synth.Clap(rnd) : Synth.Snare(rnd), style.Drums == "campfire" ? 0.25 : 0.5);
+                    for (double h = 0; h < (fill ? 3 : 4); h += 0.5) Synth.Mix(drums, At(b0 + h), Synth.Hat(rnd, h == 3.5 && chorus ? 0.25 : 0.045), h % 1 == 0 ? 0.32 : 0.2);
+                    if (fill) foreach (var (fb, hz) in new[] { (3.0, 220.0), (3.25, 180.0), (3.5, 140.0), (3.75, 110.0) }) Synth.Mix(drums, At(b0 + fb), Synth.Tom(hz * 1.5, hz), 0.35);
                     break;
+                }
                 case "chill":
-                    foreach (var k in new[] { 0.0, 1.75 }) Synth.Mix(mixBuf, At(b0 + k), Synth.Kick(), 0.4);
-                    Synth.Mix(mixBuf, At(b0 + 2), Synth.Snare(rnd), 0.22);
-                    for (int h = 0; h < 8; h++) Synth.Mix(mixBuf, At(b0 + h * 0.5 + (h % 2 == 1 ? 0.08 : 0)), Synth.Hat(rnd), 0.18); // swing
+                    foreach (var k in new[] { 0.0, 1.75, 2.5 }) Synth.Mix(drums, At(b0 + k), Synth.Kick(), 0.45);
+                    foreach (var sn in new[] { 1.0, 3 }) Synth.Mix(drums, At(b0 + sn), Synth.Snare(rnd, soft: true), 0.28);
+                    for (int h = 0; h < 8; h++) Synth.Mix(drums, At(b0 + h * 0.5 + (h % 2 == 1 ? 0.09 : 0)), Synth.Hat(rnd), h % 2 == 0 ? 0.18 : 0.12); // swing
                     break;
                 case "trap":
-                    Synth.Mix(mixBuf, At(b0), Synth.Kick(), 0.5);
-                    Synth.Mix(mixBuf, At(b0 + 2), Synth.Snare(rnd), 0.45);
+                    Synth.Mix(drums, At(b0), Synth.Kick(), 0.55);
+                    if (bar % 2 == 1) Synth.Mix(drums, At(b0 + 2.75), Synth.Kick(), 0.45);
+                    Synth.Mix(drums, At(b0 + 2), Synth.Clap(rnd), 0.5);
                     for (double h = 0; h < 4; h += 0.25)
                     {
-                        Synth.Mix(mixBuf, At(b0 + h), Synth.Hat(rnd, 0.03), 0.22);
-                        if (bar % 2 == 1 && h >= 3) Synth.Mix(mixBuf, At(b0 + h + 0.125), Synth.Hat(rnd, 0.02), 0.18); // roll
+                        Synth.Mix(drums, At(b0 + h), Synth.Hat(rnd, 0.03), h % 0.5 == 0 ? 0.24 : 0.14);
+                        if ((fill || bar % 2 == 1) && h >= 3) { Synth.Mix(drums, At(b0 + h + 0.0833), Synth.Hat(rnd, 0.02), 0.16); Synth.Mix(drums, At(b0 + h + 0.1667), Synth.Hat(rnd, 0.02), 0.16); }
                     }
                     break;
             }
         }
 
-        // ---- vocals
-        if (melody.Count > 0)
+        // ---- vocals (autotuned Windows voice, or "ooh"), with doubling and their own reverb
+        var vox = new float[len0];
+        if (vocals && melody.Count > 0)
         {
-            var cache = new Dictionary<string, float[]?>(StringComparer.OrdinalIgnoreCase);
-            int center = Degree(keyRoot, 4); // the voice sings around its natural pitch; the melody moves it up and down
-            foreach (var n in melody)
+            int center = Degree(keyRoot, 4);
+            var li = 0;
+            foreach (var line in lines)
             {
-                double secs = n.Beats * spb * 0.94;
-                float[]? sung = null;
-                if (voice is not null)
+                var words = Words(line);
+                if (words.Count == 0) continue;
+                var (first, count) = lineWords[li++];
+                VoiceLine? spoken = voice is null ? null : SafeVoice(voice, string.Join(" ", words));
+                bool aligned = spoken is not null && spoken.Words.Count == count;
+                for (int k = 0; k < count; k++)
                 {
-                    if (!cache.TryGetValue(n.Word, out var spoken)) cache[n.Word] = spoken = SafeVoice(voice, n.Word);
-                    if (spoken is { Length: > 200 }) sung = Synth.SingWord(spoken, Math.Clamp(n.Midi - center, -7, 7), secs);
+                    var n = melody[first + k];
+                    double secs = n.Beats * spb * 0.96;
+                    float[] sung;
+                    if (aligned)
+                    {
+                        var (_, st, en) = spoken!.Words[k];
+                        var seg = Synth.TrimSilence(spoken.Samples[Math.Max(0, st)..Math.Min(spoken.Samples.Length, Math.Max(st + 1, en))]);
+                        double target = Synth.Hz(n.Midi), prev = k > 0 ? Synth.Hz(melody[first + k - 1].Midi) : target;
+                        sung = AudioFx.Psola(seg, t =>
+                        {
+                            double glide = t < 0.06 ? prev + (target - prev) * (t / 0.06) : target;       // slide into the note
+                            double vib = t > 0.25 ? Math.Pow(2, 0.3 / 12 * Math.Sin(2 * Math.PI * 5.3 * t)) : 1; // vibrato on long notes
+                            return glide * vib;
+                        }, (int)(secs * Synth.Rate));
+                        Synth.FadeEdges(sung, 0.006, 0.04);
+                    }
+                    else sung = Synth.Ooh(Synth.Hz(n.Midi), secs);
+                    Synth.Mix(vox, At(n.StartBeat), sung, aligned ? 1.0 : 0.5);
                 }
-                sung ??= Synth.Ooh(Synth.Hz(n.Midi), secs);
-                Synth.Mix(mixBuf, At(n.StartBeat), sung, voice is not null ? 1.0 : 0.5);
             }
+            new Biquad[] { Biquad.HighPass(140), Biquad.Peak(3000, 3, 0.9) }.ToList().ForEach(f => f.RunInPlace(vox));
         }
-        return new Song { Samples = mixBuf, Style = style, Bpm = tempo, Key = KeyNames[((keyRoot % 12) + 12) % 12] + " major", Melody = melody };
+
+        // ---- mix: EQ, reverb sends, master
+        Biquad.HighPass(40).RunInPlace(bassBuf);
+        Biquad.LowPass(style.Instrument == "crunch" ? 6000 : 9000).RunInPlace(music);
+        var mix = new float[len0 + Synth.Rate];
+        Synth.Mix(mix, 0, drums, 1.0);
+        Synth.Mix(mix, 0, music, 1.0);
+        Synth.Mix(mix, 0, bassBuf, 1.0);
+        var send = new float[len0];
+        Synth.Mix(send, 0, music, 0.35);
+        Synth.Mix(send, 0, drums, 0.12);
+        if (vocals && melody.Count > 0)
+        {
+            Synth.Mix(mix, 0, vox, 1.25);
+            Synth.Mix(mix, (int)(0.018 * Synth.Rate), vox, 0.35); // doubling
+            Synth.Mix(send, 0, vox, 0.5);
+        }
+        Synth.Mix(mix, 0, AudioFx.Reverb(send, style.Name is "sad" or "lullaby" or "chill" ? 0.9 : 0.75), style.Name is "rock" or "hype" ? 0.28 : 0.4);
+        AudioFx.Master(mix);
+        int end = mix.Length;
+        while (end > Synth.Rate && Math.Abs(mix[end - 1]) < 1e-4) end--;
+        return new Song { Samples = mix[..end], Style = style, Bpm = tempo, Key = KeyNames[((keyRoot % 12) + 12) % 12] + " major", Melody = melody, IntroSeconds = 4 * spb };
     }
 
-    private static float[]? SafeVoice(Func<string, float[]?> voice, string word)
+    /// <summary>Spread a chord over the strings (root, fifth, octave, third, fifth) like a strummed open voicing.</summary>
+    private static int[] Voicing(int[] chord) =>
+        chord.Length > 3 ? new[] { chord[0], chord[2], chord[3] + 12 - 12, chord[1] + 12 } : new[] { chord[0], chord[2], chord[0] + 12, chord[1] + 12, chord[2] + 12 };
+
+    public static List<string> SplitLines(string lyrics) =>
+        Regex.Split(lyrics.Trim(), @"\r?\n|(?<=[.!?;])\s+").Select(l => l.Trim()).Where(l => l.Length > 0).Take(16).ToList();
+
+    public static List<string> Words(string line) => Regex.Matches(line, @"[\p{L}\p{N}']+").Select(m => m.Value).Take(24).ToList();
+
+    private static VoiceLine? SafeVoice(Func<string, VoiceLine?> voice, string line)
     {
-        try { return voice(word); } catch { return null; }
+        try { return voice(line); } catch { return null; }
     }
 
     /// <summary>Play a note sequence on an instrument.</summary>

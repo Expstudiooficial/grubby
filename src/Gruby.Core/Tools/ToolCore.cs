@@ -135,8 +135,14 @@ public sealed class ToolRegistry
 
     public bool TryGet(string name, out ToolDefinition def) => _tools.TryGetValue(name, out def!);
 
+    /// <summary>User switch per tool (the Tools page); null = everything allowed.</summary>
+    public Func<string, bool>? IsAllowed { get; set; }
+
+    /// <summary>Every registered tool, enabled or not (for the Tools page).</summary>
+    public IReadOnlyList<ToolDefinition> All() => _tools.Values.OrderBy(t => t.Name).ToList();
+
     public IReadOnlyList<ToolDefinition> For(ToolAudience audience) =>
-        _tools.Values.Where(t => (t.Audience & audience) != 0 && (t.IsEnabled?.Invoke() ?? true))
+        _tools.Values.Where(t => (t.Audience & audience) != 0 && (t.IsEnabled?.Invoke() ?? true) && (IsAllowed?.Invoke(t.Name) ?? true))
             .OrderBy(t => t.Name).ToList();
 
     public List<JsonObject> Declarations(ToolAudience audience, IEnumerable<string>? exclude = null)
@@ -160,6 +166,8 @@ public sealed class ToolRegistry
             return Audit(caller, name, args, ToolResult.Fail($"Unknown tool '{name}'."), sw);
         if ((def.Audience & caller.Audience) == 0)
             return Audit(caller, name, args, ToolResult.Fail($"Tool '{name}' is not available to {caller.Audience}."), sw);
+        if (IsAllowed is not null && !IsAllowed(name))
+            return Audit(caller, name, args, ToolResult.Fail($"The user switched the '{name}' tool off on the Tools page."), sw);
         if (def.IsEnabled is not null && !def.IsEnabled())
             return Audit(caller, name, args, ToolResult.Fail($"Tool '{name}' is disabled in Gruby's settings."), sw);
 

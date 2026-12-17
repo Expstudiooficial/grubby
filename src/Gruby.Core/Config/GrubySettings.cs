@@ -68,6 +68,11 @@ public sealed class GrubySettings
     public string Voice { get; set; } = "Puck";
     /// <summary>Volume of songs, music, sound effects and ambience Gruby plays (0-100).</summary>
     public int MusicVolume { get; set; } = 70;
+    /// <summary>Who sings songs: "gruby" = Gruby's own voice live over the beat (recorded into the saved song), "robot" = the
+    /// Windows speech voice autotuned onto the melody (works offline, outside conversations too).</summary>
+    public string SingVoice { get; set; } = "gruby";
+    /// <summary>Tools the user switched off on the Tools page (by name).</summary>
+    public List<string> DisabledTools { get; set; } = new();
     public string? LanguageCode { get; set; }
     public PersonaStyle Personality { get; set; } = PersonaStyle.Roast;
     public int HumorIntensity { get; set; } = 8;          // 0..10

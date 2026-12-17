@@ -35,6 +35,18 @@ public sealed class DesktopContext
 
     internal sealed record Observation(ScreenRect Rect, int ImageW, int ImageH, byte[] Thumb, DateTimeOffset Time, long Window = 0);
     internal readonly ConcurrentDictionary<string, Observation> LastObservation = new();
+    /// <summary>What the latest screen-video frame sent to the voice model showed (Live only).</summary>
+    internal Observation? LastVideoFrame { get; set; }
+
+    /// <summary>The picture the caller's coordinates refer to: its look if it looked in the last few seconds, else the newest
+    /// screen-video frame it was sent (Live), else its last look.</summary>
+    internal Observation? LatestImage(string caller)
+    {
+        LastObservation.TryGetValue(caller, out var look);
+        var video = caller == ToolCaller.Live.Id ? LastVideoFrame : null;
+        if (look is not null && (video is null || DateTimeOffset.Now - look.Time < TimeSpan.FromSeconds(10) || look.Time >= video.Time)) return look;
+        return video ?? look;
+    }
     /// <summary>Element id → screen bounds from the caller's latest look(mode=elements).</summary>
     internal readonly ConcurrentDictionary<string, Dictionary<int, ScreenRect>> LastElements = new();
     /// <summary>A board/grid on screen (chess, checkers, minesweeper…) so moves can target cells like "e4".</summary>
@@ -135,6 +147,7 @@ public static class DesktopTools
                 .Str("to_text", "Destination by visible label (drag/pick_place).")
                 .Str("text", "Visible label of the thing to click (button/link/menu/tab text).").Int("nth", "Which match if several (1 = first).", min: 1, max: 20)
                 .Int("element_id", "From look(mode=elements).")
+                .Str("box", "Most accurate for unlabeled things: [ymin, xmin, ymax, xmax] 0-1000 around the target in the latest image (your box_2d format); clicks its center.")
                 .Num("x", "0-1000", min: 0, max: 1000).Num("y", "0-1000", min: 0, max: 1000)
                 .Num("to_x", "Drag/pick_place end", min: 0, max: 1000).Num("to_y", "Drag/pick_place end", min: 0, max: 1000)
                 .Int("amount", "Scroll notches.", min: -100, max: 100).Bool("horizontal", "Scroll sideways.")
@@ -268,6 +281,7 @@ public static class DesktopTools
                           "Use when teaching or explaining (\"click here\", \"this is the setting\"). Target by visible text (a label/button) or x,y from your last look.",
             Parameters = Schema.Object()
                 .Str("text", "Visible label of the thing to point at.").Int("nth", "Which match, if several (1 = first).", min: 1)
+                .Str("box", "[ymin, xmin, ymax, xmax] 0-1000 around it in the latest image.")
                 .Num("x", "x in your last look's image").Num("y", "y in your last look's image")
                 .Str("caption", "Short note next to it, e.g. \"This one\" or \"Turn this on\".").Build(),
             IsEnabled = () => d.Cursor is not null,
@@ -281,6 +295,7 @@ public static class DesktopTools
                     var hit = await Task.Run(() => d.Uia.FindByText(win?.Handle ?? 0, label, (int)a.Int("nth", 1)), ctx.CancellationToken);
                     if (hit is { } h) { at = (h.x, h.y); found = string.IsNullOrWhiteSpace(h.name) ? label : h.name; }
                 }
+                if (at is null && a.StrOrNull("box") is { } bt && ParseBox(bt) is { } pb) at = Map(ObservationRect(d, ctx.Caller.Id), (pb.xmin + pb.xmax) / 2, (pb.ymin + pb.ymax) / 2);
                 if (at is null && a.ContainsKey("x") && a.ContainsKey("y")) at = Map(ObservationRect(d, ctx.Caller.Id), a.Num("x"), a.Num("y"));
                 if (at is null) return ToolResult.Fail("Couldn't find that on screen. Look first, then give x,y (or a visible label).");
                 var cur = d.Cursor!;
@@ -485,6 +500,12 @@ public static class DesktopTools
             if (hit is { } h) { target = (h.x, h.y); snappedByText = string.IsNullOrWhiteSpace(h.name) ? label : h.name; elementId = -1; }
         }
         if (target is not null) { }
+        else if (a.StrOrNull("box") is { Length: > 0 } boxText)
+        {
+            if (ParseBox(boxText) is not { } bx) return ToolResult.Fail("box must be 4 numbers [ymin, xmin, ymax, xmax] in 0-1000.");
+            if (LookGate(d.LatestImage(ctx.Caller.Id)?.Time, DateTimeOffset.Now) is { } blind) return ToolResult.Fail(blind);
+            target = Map(ObservationRect(d, ctx.Caller.Id), (bx.xmin + bx.xmax) / 2, (bx.ymin + bx.ymax) / 2);
+        }
         else if (a.StrOrNull("cell") is { Length: > 0 } cell)
         {
             var (pt, err) = CellPoint(d, ctx.Caller.Id, cell);
@@ -501,7 +522,7 @@ public static class DesktopTools
         else if (a.ContainsKey("x") && a.ContainsKey("y"))
         {
             // Rule: never click blind. x,y only mean something relative to a recent look at the screen.
-            if (LookGate(d.LastObservation.TryGetValue(ctx.Caller.Id, out var seen) ? seen.Time : null, DateTimeOffset.Now) is { } blind)
+            if (LookGate(d.LatestImage(ctx.Caller.Id)?.Time, DateTimeOffset.Now) is { } blind)
                 return ToolResult.Fail(blind);
             target = Map(ObservationRect(d, ctx.Caller.Id), a.Num("x"), a.Num("y"));
         }
@@ -976,6 +997,16 @@ public static class DesktopTools
         return ((b.Rect.X + dx + (int)Math.Round(f.Value.fx * b.Rect.Width), b.Rect.Y + dy + (int)Math.Round(f.Value.fy * b.Rect.Height)), null);
     }
 
+    /// <summary>"[ymin, xmin, ymax, xmax]" (Gemini's box_2d order, 0-1000) → the box; null if it isn't 4 sane numbers.</summary>
+    internal static (double ymin, double xmin, double ymax, double xmax)? ParseBox(string text)
+    {
+        var nums = System.Text.RegularExpressions.Regex.Matches(text, @"-?\d+(\.\d+)?")
+            .Select(m => double.Parse(m.Value, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        if (nums.Count != 4 || nums.Any(n => n < 0 || n > 1000)) return null;
+        double y1 = Math.Min(nums[0], nums[2]), y2 = Math.Max(nums[0], nums[2]), x1 = Math.Min(nums[1], nums[3]), x2 = Math.Max(nums[1], nums[3]);
+        return (y1, x1, y2, x2);
+    }
+
     /// <summary>How old a look may be before x,y clicks need a fresh one.</summary>
     internal static readonly TimeSpan LookFreshFor = TimeSpan.FromSeconds(45);
 
@@ -1169,7 +1200,7 @@ public static class DesktopTools
 
     private static ScreenRect ObservationRect(DesktopContext d, string caller)
     {
-        if (d.LastObservation.TryGetValue(caller, out var obs)) return obs.Rect;
+        if (d.LatestImage(caller) is { } obs) return obs.Rect;
         var fg = d.Windows?.Foreground();
         if (fg is not null && !fg.Bounds.IsEmpty) return fg.Bounds;
         var mons = d.Screen?.Monitors();

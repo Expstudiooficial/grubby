@@ -65,6 +65,8 @@ public sealed class ScreenWatcher : IDisposable
         public required DateTimeOffset At { get; init; }
         public required byte[] Thumb { get; init; }
         public required byte[] Jpeg { get; init; }
+        public ScreenRect Rect { get; init; }
+        public long Window { get; init; }
         public bool Sent { get; set; }
     }
 
@@ -106,7 +108,7 @@ public sealed class ScreenWatcher : IDisposable
         var target = rect.IsEmpty ? CaptureTarget.Monitor : CaptureTarget.ActiveWindow;
         var thumb = _desktop.Screen.Thumbnail(rect.IsEmpty ? _desktop.Screen.Monitors().FirstOrDefault()?.Bounds ?? default : rect,
             FrameDiff.ThumbW, FrameDiff.ThumbH);
-        byte[] Capture() => _desktop.Screen!.Capture(target, 0, null, Math.Min(s.ScreenshotMaxWidth, 1024), Math.Min(s.JpegQuality, 70), _desktop.Redactions()).Jpeg;
+        CapturedImage Capture() => _desktop.Screen!.Capture(target, 0, null, Math.Min(s.ScreenshotMaxWidth, 1024), Math.Min(s.JpegQuality, 70), _desktop.Redactions());
 
         // ---- local replay buffer: a frame whenever the screen changed
         if (wantSample)
@@ -114,7 +116,10 @@ public sealed class ScreenWatcher : IDisposable
             _lastSample = now;
             var last = _replay.LastOrDefault();
             if (last is null || last.Thumb.Length != thumb.Length || FrameDiff.Changed(last.Thumb, thumb))
-                _replay.Add(new Frame { At = now, Thumb = thumb, Jpeg = Capture() });
+            {
+                var img = Capture();
+                _replay.Add(new Frame { At = now, Thumb = thumb, Jpeg = img.Jpeg, Rect = img.SourceRect, Window = fg?.Handle ?? 0 });
+            }
             _replay.RemoveAll(f => now - f.At > VideoPolicy.ReplayWindow);
             while (_replay.Count > VideoPolicy.MaxReplayFrames) _replay.RemoveAt(0);
         }
@@ -124,9 +129,9 @@ public sealed class ScreenWatcher : IDisposable
             // You just started talking: show him what you did in the last few seconds (like a short clip), oldest first.
             if (speechStarted)
                 foreach (var f in VideoPolicy.PreRoll(_replay.Select(f => (f.At, f.Sent)).ToList(), now).Select(i => _replay[i]).ToList())
-                    Send(f.Jpeg, f.Thumb, f);
+                    Send(f.Jpeg, f.Thumb, f, f.Rect, f.Window);
             else if (wantSend && _replay.LastOrDefault(f => !f.Sent) is { } latest)
-                Send(latest.Jpeg, latest.Thumb, latest);
+                Send(latest.Jpeg, latest.Thumb, latest, latest.Rect, latest.Window);
         }
 
         if (wantNudge)
@@ -135,7 +140,7 @@ public sealed class ScreenWatcher : IDisposable
             bool changedSinceNudge = _lastNudgeThumb is null || _lastNudgeThumb.Length != thumb.Length || FrameDiff.Changed(_lastNudgeThumb, thumb);
             // Same screen as last nudge: don't nag every time, but do check in now and then (bored buddies talk).
             if (!changedSinceNudge && now - _lastNudge < interval * StillScreenEvery) return;
-            if (changedSinceSent) Send(Capture(), thumb, null);
+            if (changedSinceSent) { var img = Capture(); Send(img.Jpeg, thumb, null, img.SourceRect, fg?.Handle ?? 0); }
             _lastNudge = now;
             _lastNudgeThumb = thumb;
             var nudge = AmbientNudge + (s.ProactiveActions && s.AllowDesktopControl ? AmbientActNudge : "") + RecentNote(_brain.RecentAmbientRemarks);
@@ -144,10 +149,12 @@ public sealed class ScreenWatcher : IDisposable
         }
     }
 
-    private void Send(byte[] jpeg, byte[] thumb, Frame? frame)
+    private void Send(byte[] jpeg, byte[] thumb, Frame? frame, ScreenRect rect, long window)
     {
         _lastFrame = DateTimeOffset.Now;
         if (!_brain.SendVideoFrameAsync(jpeg).GetAwaiter().GetResult()) return;
+        // Remember what this picture covers: if Gruby clicks off it, his x,y are mapped onto THIS picture, not an older look.
+        if (!rect.IsEmpty) _desktop.LastVideoFrame = new DesktopContext.Observation(rect, 0, 0, thumb, DateTimeOffset.Now, window);
         if (frame is not null) frame.Sent = true;
         _lastSentThumb = thumb;
         _desktop.Ledger?.Record("screen-video", jpeg.Length);

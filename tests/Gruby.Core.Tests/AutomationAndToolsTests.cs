@@ -809,10 +809,20 @@ public class MusicTests
     [Fact]
     public void Singing_uses_the_voice_and_fits_each_word_to_its_note()
     {
-        var words = new List<string>();
-        float[] Voice(string w) { words.Add(w); return Synth.Beep(150, 0.4); } // a fake "spoken word"
-        var song = SongMaker.Make("la la land", "chill", seed: 3, voice: Voice);
-        Assert.Equal(new[] { "la", "land" }, words);                          // same word rendered once (cached)
+        var lines = new List<string>();
+        VoiceLine Voice(string line)
+        {
+            lines.Add(line);
+            var ws = line.Split(' ');
+            var all = new List<float>(); var spans = new List<(string, int, int)>();
+            foreach (var w in ws) { var s = Synth.Ooh(140, 0.3); spans.Add((w, all.Count, all.Count + s.Length)); all.AddRange(s); }
+            return new VoiceLine(all.ToArray(), spans);
+        }
+        var song = SongMaker.Make("la la land\nsing it again", "chill", seed: 3, voice: Voice);
+        Assert.Equal(new[] { "la la land", "sing it again" }, lines);          // one render per line, not per word
+        var sung = AudioFx.Psola(Synth.Ooh(140, 0.4), _ => 220, Synth.Rate / 2);
+        Assert.Equal(Synth.Rate / 2, sung.Length);
+        Assert.InRange(AudioFx.DetectPeriod(sung, Synth.Rate / 4), 100, 118);  // now sung at ~220 Hz (period ≈ 109)
         var shifted = Synth.SingWord(Synth.Beep(150, 0.4), 12, 0.5);
         Assert.InRange(shifted.Length, (int)(0.49 * Synth.Rate), (int)(0.51 * Synth.Rate));
     }
@@ -962,4 +972,43 @@ public class MelodyShapeTests
             for (int i = 2; i < m.Count; i++) Assert.False(m[i] == m[i - 1] && m[i] == m[i - 2], $"seed {seed}: three same notes at {i}");
         }
     }
+}
+
+public class AimAndActTests
+{
+    [Fact]
+    public void Box_is_read_in_gemini_order()
+    {
+        var b = DesktopTools.ParseBox("[100, 200, 300, 600]")!.Value;
+        Assert.Equal((100.0, 200.0, 300.0, 600.0), b);
+        Assert.NotNull(DesktopTools.ParseBox("ymin=300 xmin=600 ymax=100 xmax=200")); // swapped corners are fixed
+        Assert.Null(DesktopTools.ParseBox("[1, 2, 3]"));
+        Assert.Null(DesktopTools.ParseBox("[1, 2, 3, 2000]"));
+    }
+
+    [Fact]
+    public void Clicks_map_onto_the_newest_picture_he_saw()
+    {
+        var d = new DesktopContext { Lease = new Gruby.Core.Desktop.DesktopLease(), Settings = () => new Gruby.Core.Config.GrubySettings() };
+        var screen = new ScreenRect(0, 0, 1920, 1080);
+        var spotify = new ScreenRect(200, 100, 1200, 800);
+        var live = Gruby.Core.Tools.ToolCaller.Live.Id;
+        d.LastObservation[live] = new DesktopContext.Observation(screen, 1, 1, Array.Empty<byte>(), DateTimeOffset.Now.AddSeconds(-30));
+        d.LastVideoFrame = new DesktopContext.Observation(spotify, 0, 0, Array.Empty<byte>(), DateTimeOffset.Now.AddSeconds(-1));
+        Assert.Equal(spotify, d.LatestImage(live)!.Rect);   // the video frame is newer: his numbers are about Spotify
+        d.LastObservation[live] = new DesktopContext.Observation(screen, 1, 1, Array.Empty<byte>(), DateTimeOffset.Now.AddSeconds(-3));
+        Assert.Equal(screen, d.LatestImage(live)!.Rect);    // he just looked: use the look even if a frame came after
+        Assert.Null(d.LatestImage("task:1"));               // workers never aim from the live video frames
+    }
+
+    [Theory]
+    [InlineData("click play on the avicii album", "Sure, take your time!", 0, true)]
+    [InlineData("open spotify and play avicii", "On it!", 0, true)]
+    [InlineData("open spotify", "Opening it now.", 2, false)]                 // he did call tools
+    [InlineData("how do I open spotify", "Press the Windows key and type it.", 0, false)]
+    [InlineData("play avicii", "Which song do you want?", 0, false)]          // he asked a real question
+    [InlineData("log in to my bank", "I can't do logins, you need to do that part.", 0, false)]
+    [InlineData("what's up", "Not much!", 0, false)]
+    public void Talk_without_doing_is_caught(string user, string reply, int calls, bool nudge) =>
+        Assert.Equal(nudge, Gruby.Core.Orchestration.ActionNudge.ShouldNudge(user, reply, calls));
 }

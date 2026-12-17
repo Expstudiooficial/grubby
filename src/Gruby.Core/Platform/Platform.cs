@@ -173,14 +173,33 @@ public static class TypedCheck
 public interface IVoiceRenderer
 {
     float[]? Render(string text);
+
+    /// <summary>A whole line in one go (natural flow between words) plus where each word sits. Default: word by word.</summary>
+    Gruby.Core.Audio.VoiceLine? RenderLine(string text)
+    {
+        var all = new List<float>();
+        var words = new List<(string, int, int)>();
+        foreach (var w in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var s = Render(w);
+            if (s is null) return null;
+            words.Add((w, all.Count, all.Count + s.Length));
+            all.AddRange(s);
+        }
+        return new Gruby.Core.Audio.VoiceLine(all.ToArray(), words);
+    }
 }
 
 /// <summary>A second audio player, separate from Gruby's voice: long or looping sounds (ambience, metronome).</summary>
 public interface ISoundPlayer
 {
-    void Play(byte[] pcm24kMono, bool loop);
+    /// <param name="gateMic">Music Gruby performs over: the mic treats it like his own voice (so the beat isn't sent as the user talking).</param>
+    void Play(byte[] pcm24kMono, bool loop, bool gateMic = false);
     void Stop();
     bool IsPlaying { get; }
+    bool GatesMic => false;
+    /// <summary>RMS level (0..1) of what's playing right now.</summary>
+    float CurrentLevel => 0;
 }
 
 public interface IPcExtras

@@ -169,11 +169,15 @@ public sealed class GrubyHost : IAsyncDisposable
             platform.Microphone, platform.Speaker, platform.WakeWord, platform.Input, platform.LiveTransportFactory, Ledger,
             SummarizeAsync);
         Brain.AttachSpeakerEvents();
+        Brain.SidePlayer = platform.SoundPlayer;
+        Tools.IsAllowed = name => !Settings.Current.DisabledTools.Contains(name);
         Tools.Register(Brain.Missions.CreateTool());
         Tools.RegisterAll(FunTools.Create(new FunTools.Deps
         {
             Speaker = platform.Speaker, Player = platform.SoundPlayer, Voice = platform.SingingVoice, Settings = () => Settings.Current,
             ConversationActive = () => Brain.IsActive,
+            TapGrubyVoice = handler => { Brain.ModelAudio += handler; return new Unsubscribe(() => Brain.ModelAudio -= handler); },
+            Notify = text => Brain.Notify(text, NoticeKind.Info),
             SongsFolder = () => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic) is { Length: > 0 } music ? music : paths.RoamingDir, "Gruby Songs"),
         }));
         // Hands-on toggled mid-conversation: tell Gruby right away (his instructions were written when the chat started).
@@ -394,4 +398,10 @@ public sealed class GrubyHost : IAsyncDisposable
         Database.Dispose();
         _http.Dispose();
     }
+}
+
+internal sealed class Unsubscribe(Action undo) : IDisposable
+{
+    private Action? _undo = undo;
+    public void Dispose() => Interlocked.Exchange(ref _undo, null)?.Invoke();
 }

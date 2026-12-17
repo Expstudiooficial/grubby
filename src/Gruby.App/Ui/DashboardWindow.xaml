@@ -75,6 +75,7 @@
             <RadioButton x:Name="NavChat" Style="{StaticResource NavItem}" Tag="&#xE8BD;" Content="Chat" GroupName="nav" IsChecked="True" Checked="Nav_Checked"/>
             <RadioButton x:Name="NavTasks" Style="{StaticResource NavItem}" Tag="&#xE916;" Content="Automations" GroupName="nav" Checked="Nav_Checked"/>
             <RadioButton x:Name="NavMemory" Style="{StaticResource NavItem}" Tag="&#xE7BE;" Content="Memory" GroupName="nav" Checked="Nav_Checked"/>
+            <RadioButton x:Name="NavTools" Style="{StaticResource NavItem}" Tag="&#xE90F;" Content="Tools" GroupName="nav" Checked="Nav_Checked"/>
             <RadioButton x:Name="NavUsage" Style="{StaticResource NavItem}" Tag="&#xE9D2;" Content="Usage" GroupName="nav" Checked="Nav_Checked"/>
             <RadioButton x:Name="NavActivity" Style="{StaticResource NavItem}" Tag="&#xE81C;" Content="Activity" GroupName="nav" Checked="Nav_Checked"/>
             <RadioButton x:Name="NavSettings" Style="{StaticResource NavItem}" Tag="&#xE713;" Content="Settings" GroupName="nav" Checked="Nav_Checked"/>
@@ -358,6 +359,12 @@
           </TabItem>
 
           <!-- ============================ USAGE ============================ -->
+          <TabItem x:Name="ToolsTab" Header="Tools">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <StackPanel x:Name="ToolsPanel" Margin="28,10,28,40" MaxWidth="820" HorizontalAlignment="Left"/>
+            </ScrollViewer>
+          </TabItem>
+
           <TabItem x:Name="UsageTab" Header="Usage">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
               <StackPanel Margin="28,14,28,22">
