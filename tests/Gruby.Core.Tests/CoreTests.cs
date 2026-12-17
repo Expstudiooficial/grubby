@@ -253,7 +253,10 @@ public class ProtocolAndSettingsTests
         fresh.Normalize();
         Assert.True(fresh.StayListening);
         Assert.True(fresh.SaveTokensWhenSilent);
-        Assert.False(fresh.ScreenVideo);
+        Assert.True(fresh.ScreenVideo); // new installs: on (Balanced)
+        var existing = JsonSerializer.Deserialize<GrubySettings>("{\"SchemaVersion\":4,\"ScreenVideo\":false}", SettingsStore.JsonOptions)!;
+        existing.Normalize();
+        Assert.False(existing.ScreenVideo); // someone who has it off keeps it off
     }
 }
 

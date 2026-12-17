@@ -86,7 +86,7 @@ public sealed class GrubySettings
     /// <summary>Only stream microphone audio while you're actually talking (with a short pre-roll). Saves a lot of tokens.</summary>
     public bool SaveTokensWhenSilent { get; set; } = true;
     /// <summary>While Gruby is listening, stream your screen to him like a low-fps video (only changed frames).</summary>
-    public bool ScreenVideo { get; set; } = false;
+    public bool ScreenVideo { get; set; } = true; // on for new installs (Balanced detail); existing settings keep their choice
     public double ScreenVideoIntervalSeconds { get; set; } = 2.0;
     public ScreenVideoDetail ScreenVideoDetail { get; set; } = ScreenVideoDetail.Balanced;
     /// <summary>Let Gruby chime in on his own (a quip, a tip, a roast) when things go quiet.</summary>

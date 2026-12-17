@@ -35,7 +35,7 @@ Don't want Gruby working in the background? Turn off **Settings → Permissions 
 
 ## Privacy & safety
 - The wake word is recognized **on your PC** by Gruby's built-in engine, trained on your own voice. No audio is sent anywhere until you activate Gruby.
-- While active, audio only streams while you're actually talking. Screen video is **off by default**, and a 👁 badge shows when it's on.
+- While active, audio only streams while you're actually talking. Screen video is **on by default** while you're talking to Gruby (never while he's waiting for "Hey Gruby"), and a 👁 badge shows when it's on. Turn it off or pick a detail level in Settings → Permissions & privacy. Only changed frames are sent. Password managers, private windows and apps you exclude are never captured.
 - Your API key is encrypted with Windows DPAPI. These builds contain **no key**: everyone uses their own.
 - Memories, chat history and logs stay in `%LOCALAPPDATA%\Gruby`. You can view, edit, export or delete them in the app.
 - Risky actions always show an **on-screen approval**. Emergency stop: **Ctrl+Alt+Q**, or press **Esc three times**.
