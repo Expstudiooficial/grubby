@@ -127,14 +127,25 @@ public sealed class MissionRunner
                "Stay SILENT unless something worth saying happened (a great move, a problem, the result); never repeat yourself. Don't mention this note.]";
     }
 
-    private static readonly Regex StopWords = new(@"\b(stop|quit|enough|cancel|pause|halt|that'?s it)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex StopWords = new(
+        @"\b(stop|quit|enough|cancel|pause|halt|that'?s it|stoj|prestaň|prestan|dosť|skonči|skonci|zastav\w*|koniec|přestaň|konec|stačí|staci)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // "play until I say stop" / "hraj kým nepoviem stop" is the REQUEST, not a stop
+    // "...and stop when I tell you" / "prestaň až keď poviem"
+    private static readonly Regex ConditionalAfter = new(
+        @"\b(stop|quit|cancel|stoj|prestaň|prestan|skonči|skonci|zastav\w*|přestaň)\b\s+(\w+\s+){0,3}(when|if|once|after|keď|ked|až|az|ak|kým|kym|až keď)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Conditional = new(
+        @"\b(until|till|unless|whenever|when|if|kým|kym|dokým|dokym|pokiaľ|pokial|až|az|dokud|než|nez|keď|ked|bis|wenn)\b[^.!?]{0,40}\b(stop|quit|enough|cancel|stoj|prestaň|prestan|dosť|skonči|skonci|zastav\w*|koniec|přestaň|konec|stačí|staci)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex Negated = new(@"\b(don'?t|do not|never|no)\s+(stop|quit|cancel|pause)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     /// <summary>The user told him to stop (in any of the obvious ways). "Don't stop" doesn't count.</summary>
     // "stop the music" / "pause the video" is about something else, not the mission.
     private static readonly Regex OtherObject = new(@"\b(stop|pause|cancel|quit)\s+(the|my|this|that)\s+(?!game|mission|task|match|work|job)\w+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    public static bool IsStop(string userText) => StopWords.IsMatch(userText) && !Negated.IsMatch(userText) && !OtherObject.IsMatch(userText);
+    public static bool IsStop(string userText) =>
+        StopWords.IsMatch(userText) && !Negated.IsMatch(userText) && !OtherObject.IsMatch(userText) && !Conditional.IsMatch(userText) && !ConditionalAfter.IsMatch(userText);
 
     public ToolDefinition CreateTool(Func<DateTimeOffset>? clock = null)
     {

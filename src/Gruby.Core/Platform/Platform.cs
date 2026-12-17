@@ -105,6 +105,11 @@ public interface IWindowManager
 {
     IReadOnlyList<WindowInfo> ListWindows(bool includeMinimized = true);
     WindowInfo? Foreground();
+    /// <summary>One window by handle, as long as it exists (even if the list would hide it). Null once it's really gone.</summary>
+    WindowInfo? Get(long handle) =>
+        ListWindows().FirstOrDefault(w => w.Handle == handle) ?? (Foreground() is { } f && f.Handle == handle ? f : null);
+    /// <summary>Is this one of Gruby's own windows (overlay, dashboard)?</summary>
+    bool IsOwn(long handle) => false;
     bool Focus(long handle);
     bool SetState(long handle, string state); // minimize | maximize | restore
     bool MoveResize(long handle, int? x, int? y, int? width, int? height);

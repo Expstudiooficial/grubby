@@ -54,6 +54,7 @@ public sealed class GrubyBrain : IAsyncDisposable
     private readonly ConcurrentQueue<string> _queuedEvents = new();
     private readonly StringBuilder _userTurn = new();
     private string _lastUserSaid = "";
+    private DateTimeOffset _userTurnStarted = DateTimeOffset.MinValue;
 
     /// <summary>What the user is saying now, or said last (e.g. to check a tool call matches what they asked for).</summary>
     public string RecentUserText { get { lock (_turnLock) { var cur = _userTurn.ToString().Trim(); return cur.Length > 0 ? cur : _lastUserSaid; } } }
@@ -573,7 +574,7 @@ public sealed class GrubyBrain : IAsyncDisposable
         if (!_active || _session?.IsConnected != true) await ActivateAsync("typed message").ConfigureAwait(false);
         if (_session?.IsConnected != true) return;
         _lastActivity = DateTimeOffset.Now;
-        lock (_turnLock) { _userTurn.Clear(); _userTurn.Append(text); }
+        lock (_turnLock) { _userTurn.Clear(); _userTurn.Append(text); _userTurnStarted = DateTimeOffset.Now; }
         _wakeHeardUser = true;
         UserTranscript?.Invoke(text, true);
         Metrics.Mark("speech_end");
@@ -664,6 +665,7 @@ public sealed class GrubyBrain : IAsyncDisposable
                 lock (_turnLock)
                 {
                     if (_grubyTurn.Length > 0) FlushTurnUnlocked();
+                    if (_userTurn.Length == 0) _userTurnStarted = DateTimeOffset.Now;
                     _userTurn.Append(it.Text);
                 }
                 if (it.Text.Any(char.IsLetter)) _wakeHeardUser = true;
@@ -869,8 +871,10 @@ public sealed class GrubyBrain : IAsyncDisposable
         }
         catch (Exception ex) { Log.Error("brain", "Transcript write failed", ex); }
         if (u.Length > 0) { UserTranscript?.Invoke(u, true); Interlocked.Exchange(ref _unansweredAmbient, 0); }
-        if (u.Length > 0 && Missions.Current is not null && MissionRunner.IsStop(u)) Missions.End("you said stop");
-        if (u.Length > 0 && Autopilot.Current is not null && (MissionRunner.IsStop(u) || ActionNudge.IsStopWord(u))) Autopilot.Stop("you said stop");
+        // Only words said AFTER it started can stop it: the request itself ("play until I say stop") is not a stop.
+        bool saidStop = u.Length > 0 && MissionRunner.IsStop(u);
+        if (saidStop && Missions.Current is { } mission && _userTurnStarted > mission.Started) Missions.End("you said stop");
+        if (saidStop && Autopilot.Current is not null && _userTurnStarted > Autopilot.StartedAt) Autopilot.Stop("you said stop");
         // Safety net: he said "sure / one sec / take your time" to a PC request but called no tool, so nothing happened.
         int calls = Interlocked.Exchange(ref _turnToolCalls, 0);
         if (u.Length > 0) { _lastUserAsk = u; _lastUserSaid = u; }
@@ -1050,10 +1054,6 @@ public static class ActionNudge
     public const string Again =
         "[GRUBY SYSTEM EVENT] Still nothing done: again no tool call. Stop talking. Call look now, then act on what you see " +
         "(mouse/keyboard/game). If you truly can't, say exactly what blocks you in one short sentence.";
-
-    private static readonly System.Text.RegularExpressions.Regex StopSk = new(@"\b(stop|stoj|prestaň|prestan|dosť|dost|koniec|skonči|skonci|zastav\w*|přestaň|prestan|konec|dost)\b", O);
-    /// <summary>"Stop" in the user's other languages (Slovak/Czech).</summary>
-    public static bool IsStopWord(string text) => StopSk.IsMatch(text);
 
     /// <summary>How many times one request may be nudged.</summary>
     public const int MaxNudges = 2;

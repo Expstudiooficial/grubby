@@ -61,6 +61,18 @@ public sealed class WindowManager : IWindowManager
         return result;
     }
 
+    public WindowInfo? Get(long handle)
+    {
+        var h = new IntPtr(handle);
+        if (handle == 0 || !IsWindow(h)) return null;
+        GetWindowThreadProcessId(h, out var pid);
+        var r = FrameBounds(h);
+        var bounds = new ScreenRect(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+        return new WindowInfo(handle, WindowText(h), ProcessName(pid), (int)pid, ClassName(h), bounds, h == GetForegroundWindow(), IsIconic(h), IsZoomed(h), 0);
+    }
+
+    public bool IsOwn(long handle) { lock (_ownWindows) return _ownWindows.Contains(new IntPtr(handle)); }
+
     public WindowInfo? Foreground()
     {
         var h = GetForegroundWindow();

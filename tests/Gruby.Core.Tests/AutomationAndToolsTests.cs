@@ -1285,3 +1285,49 @@ public class NoTaskLimitsTests
         Assert.Equal(200_000, new Gruby.Core.Agent.WorkerOptions { Model = () => "m" }.CompactAboveTokens);
     }
 }
+
+public class StartAndKeepGoingTests
+{
+    [Theory]
+    [InlineData("play chess until I say stop", false)]
+    [InlineData("hraj šach kým nepoviem stop", false)]
+    [InlineData("scrolluj shorts, až poviem dosť tak prestaň", false)]
+    [InlineData("keep scrolling and stop when I tell you", false)]
+    [InlineData("stop", true)]
+    [InlineData("ok stop now", true)]
+    [InlineData("stoj", true)]
+    [InlineData("dosť, prestaň", true)]
+    [InlineData("don't stop", false)]
+    [InlineData("stop the music", false)]
+    public void The_request_itself_is_not_a_stop(string said, bool stop) =>
+        Assert.Equal(stop, Gruby.Core.Orchestration.MissionRunner.IsStop(said));
+
+    private sealed class Wins : Gruby.Core.Platform.IWindowManager
+    {
+        public List<Gruby.Core.Platform.WindowInfo> List = new();
+        public IReadOnlyList<Gruby.Core.Platform.WindowInfo> ListWindows(bool includeMinimized = true) => List;
+        public Gruby.Core.Platform.WindowInfo? Foreground() => List.FirstOrDefault(w => w.IsForeground);
+        public bool Focus(long handle) => true;
+        public bool SetState(long handle, string state) => true;
+        public bool MoveResize(long handle, int? x, int? y, int? width, int? height) => true;
+        public bool RequestClose(long handle) => true;
+    }
+
+    private static Gruby.Core.Platform.WindowInfo W(long h, string title, int pid, bool fg = false) =>
+        new(h, title, "app", pid, "cls", new Gruby.Core.Platform.ScreenRect(0, 0, 1200, 800), fg, false, false, 0);
+
+    [Fact]
+    public void Never_picks_grubys_own_window_and_prefers_the_matching_one()
+    {
+        var wins = new Wins();
+        wins.List.Add(W(1, "Gruby", Environment.ProcessId, fg: true));      // our overlay is in front (we were just talking)
+        wins.List.Add(W(2, "Notepad", 1234));
+        wins.List.Add(W(3, "#shorts - YouTube - Google Chrome", 5678));
+        var d = new Gruby.Core.Tools.BuiltIn.DesktopContext
+        {
+            Lease = new Gruby.Core.Desktop.DesktopLease(), Settings = () => new Gruby.Core.Config.GrubySettings(), Windows = wins,
+        };
+        Assert.Equal(3, Gruby.Core.Tools.BuiltIn.DesktopTools.PickWindow(d, "live", "shorts|reels|tiktok|youtube")!.Handle);
+        Assert.Equal(2, Gruby.Core.Tools.BuiltIn.DesktopTools.PickWindow(d, "live", "diep")!.Handle);   // no match: top real window, not Gruby
+    }
+}

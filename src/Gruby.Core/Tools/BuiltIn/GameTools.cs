@@ -45,7 +45,9 @@ public static partial class DesktopTools
                 if (action == "stop") return ToolResult.Success(d.Autopilot?.Stop("you asked me to stop") == true ? "Stopped." : "Nothing was running.");
                 if (action == "status")
                     return ToolResult.Success(new JsonObject { ["running"] = d.Autopilot?.Current, ["status"] = d.Autopilot?.Status });
-                var win = d.WorkWindow(ctx.Caller.Id);
+                string gameName = a.Str("game", "");
+                var win = PickWindow(d, ctx.Caller.Id, gameName.Length > 0
+                    ? System.Text.RegularExpressions.Regex.Escape(gameName.Replace(".io", "")) : @"\.io\b|chess|lichess|game|hra");
                 if (win is null) return ToolResult.Fail("No game window found: open the game first.");
                 if (!win.IsForeground) { d.Windows?.Focus(win.Handle); await Task.Delay(250, ctx.CancellationToken); }
 
@@ -133,7 +135,7 @@ public static partial class DesktopTools
             {
                 if (a.Str("action") == "stop") return ToolResult.Success(d.Autopilot?.Stop("you asked me to stop") == true ? "Stopped." : "Nothing was running.");
                 if (d.Autopilot is null) return ToolResult.Fail("Not available here.");
-                var win = d.WorkWindow(ctx.Caller.Id);
+                var win = PickWindow(d, ctx.Caller.Id, @"shorts|reels|tiktok|youtube|instagram");
                 if (win is null) return ToolResult.Fail("Open the shorts first (YouTube Shorts, Reels or TikTok in the browser).");
                 if (!win.IsForeground) { d.Windows?.Focus(win.Handle); await Task.Delay(250, ctx.CancellationToken); }
                 int count = (int)a.Int("count", 30), maxS = (int)a.Int("max_seconds", 90), minS = (int)a.Int("min_seconds", 4);
@@ -178,6 +180,40 @@ public static partial class DesktopTools
         };
     }
 
+    // ------------------------------------------------------------------ which window
+
+    private static bool IsOwnWindow(DesktopContext d, WindowInfo w) =>
+        w.ProcessId == Environment.ProcessId || d.Windows?.IsOwn(w.Handle) == true;
+
+    /// <summary>
+    /// The window to play/scroll in: one whose title matches what the user wants (YouTube Shorts, diep.io, chess.com…), else the
+    /// window Gruby last looked at, else the top app window. Never Gruby's own overlay/dashboard (that was "the window closed").
+    /// </summary>
+    internal static WindowInfo? PickWindow(DesktopContext d, string caller, string titleHint)
+    {
+        var all = d.Windows?.ListWindows(includeMinimized: false).Where(w => !IsOwnWindow(d, w)).ToList() ?? new();
+        if (titleHint.Length > 0)
+        {
+            var rx = new System.Text.RegularExpressions.Regex(titleHint, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (all.FirstOrDefault(w => rx.IsMatch(w.Title)) is { } hit) return hit;
+        }
+        var work = d.WorkWindow(caller);
+        if (work is not null && !IsOwnWindow(d, work) && !work.IsMinimized) return work;
+        return all.FirstOrDefault();
+    }
+
+    /// <summary>The window by handle, riding out short hiccups (a page reload, a title change, a busy moment): null only when
+    /// it has been gone for a few seconds.</summary>
+    private static async Task<WindowInfo?> FindAsync(DesktopContext d, long handle, CancellationToken ct)
+    {
+        for (int i = 0; i < 12; i++)
+        {
+            if (d.Windows?.Get(handle) is { } w) return w;
+            await Task.Delay(250, ct);
+        }
+        return null;
+    }
+
     // ------------------------------------------------------------------ arena autoplay
 
     private static async Task<string> ArenaLoopAsync(DesktopContext d, long window, string game, double minutes, Action<string> status, CancellationToken ct)
@@ -210,8 +246,8 @@ public static partial class DesktopTools
             if (diep) { input.PressKeys("e"); } // diep: E = auto-fire
             while (!ct.IsCancellationRequested && DateTimeOffset.Now < end)
             {
-                var win = d.Windows?.ListWindows().FirstOrDefault(w => w.Handle == window);
-                if (win is null) return "the game window closed";
+                var win = d.Windows?.Get(window) ?? await FindAsync(d, window, ct);
+                if (win is null) return "the game window was closed";
                 if (!win.IsForeground) { SetKeys(Array.Empty<string>()); await Task.Delay(400, ct); if (d.Windows?.Foreground()?.Handle != window) return "you switched away from the game"; continue; }
                 // the user grabbed the mouse: they're taking over
                 var cur = input.CursorPosition();
@@ -295,7 +331,7 @@ public static partial class DesktopTools
         var input = d.Input!;
         byte[]? Thumb()
         {
-            var w = d.Windows?.ListWindows().FirstOrDefault(x => x.Handle == window);
+            var w = d.Windows?.Get(window);
             if (w is null) return null;
             // only the middle of the window: that's where the video is (no comments, sidebars, progress bars)
             var r = w.Bounds;
@@ -307,14 +343,18 @@ public static partial class DesktopTools
             status($"watching video {n}");
             var started = DateTimeOffset.Now;
             await Task.Delay(1500, ct);
-            var first = Thumb();
-            if (first is null) return "the window closed";
+            var first = Thumb() ?? (await FindAsync(d, window, ct) is null ? null : Thumb());
+            if (first is null) return "the video window was closed";
             double maxSeen = 0;
             while (true)
             {
                 await Task.Delay(400, ct);
                 var now = Thumb();
-                if (now is null) return "the window closed";
+                if (now is null)
+                {
+                    if (await FindAsync(d, window, ct) is null) return "the video window was closed";
+                    continue; // a hiccup (capture failed for a moment): keep watching
+                }
                 double diff = FrameDiff.MeanAbsDiff(first, now);
                 maxSeen = Math.Max(maxSeen, diff);
                 double secs = (DateTimeOffset.Now - started).TotalSeconds;
@@ -328,7 +368,8 @@ public static partial class DesktopTools
             await Task.Delay(1100, ct);
             if (before is not null && Thumb() is { } after && FrameDiff.MeanAbsDiff(before, after) < 6)
             {
-                var b = d.Windows!.ListWindows().First(x => x.Handle == window).Bounds;
+                if (d.Windows!.Get(window) is not { } ww) return "the video window was closed";
+                var b = ww.Bounds;
                 input.Scroll(b.X + b.Width / 2, b.Y + b.Height / 2, -1, false);
                 await Task.Delay(1100, ct);
                 if (Thumb() is { } after2 && FrameDiff.MeanAbsDiff(before, after2) < 6) return "the next video didn't come (is it a shorts/reels page?)";

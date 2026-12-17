@@ -14,6 +14,8 @@ public sealed class Autopilot
     private string _status = "";
 
     public string? Current { get { lock (_lock) return _name; } }
+    /// <summary>When the running job started (so the request that started it isn't mistaken for a "stop").</summary>
+    public DateTimeOffset StartedAt { get; private set; }
     public string Status { get { lock (_lock) return _status; } }
 
     /// <summary>(name)</summary>
@@ -28,7 +30,7 @@ public sealed class Autopilot
     {
         Stop("replaced by " + name);
         var cts = new CancellationTokenSource();
-        lock (_lock) { _cts = cts; _name = name; _status = "starting"; }
+        lock (_lock) { _cts = cts; _name = name; _status = "starting"; StartedAt = DateTimeOffset.Now; }
         Started?.Invoke(name);
         _ = Task.Run(async () =>
         {
