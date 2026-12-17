@@ -9,6 +9,7 @@ using ThemeMode = Gruby.Core.Config.ThemeMode;
 using Gruby.Core.Diagnostics;
 using Gruby.Core.Memory;
 using Gruby.Core.Orchestration;
+using Gruby.Core.Persona;
 using Gruby.Core.Security;
 using Gruby.Core.Tasks;
 
@@ -569,7 +570,10 @@ public partial class DashboardWindow : Window
             : $"Right now: {_host.ResolveSmartModel()}");
 
         p = Section("Voice & personality");
-        Hint(p, "Gruby's personality is fixed; these tune how it comes across.");
+        Hint(p, "Same Gruby, same skills, different vibe. Changes apply from the next conversation.");
+        var presets = GrubyPersona.Presets;
+        Combo(p, "Personality", presets.Select(x => x.label).ToArray(), presets.First(x => x.style == e.Personality).label,
+            v => e.Personality = presets.First(x => x.label == v).style);
         Combo(p, "Voice", new[] { "Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus",
             "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux",
             "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat" }, e.Voice, v => e.Voice = v, editable: true);
@@ -585,7 +589,7 @@ public partial class DashboardWindow : Window
         Number(p, "…otherwise end after silence (s)", e.SessionIdleTimeoutSeconds, v => e.SessionIdleTimeoutSeconds = v);
         Slider(p, "Pause before Gruby answers (s): raise it if he cuts you off", 0.5, 3, e.PauseBeforeReplyMs / 1000.0, v => e.PauseBeforeReplyMs = (int)Math.Round(v * 1000));
         Check(p, "Save tokens: only send audio while I'm actually talking", e.SaveTokensWhenSilent, v => e.SaveTokensWhenSilent = v);
-        Check(p, "Let Gruby chime in on his own (quips, tips, roasts) when it's quiet", e.ProactiveComments, v => e.ProactiveComments = v);
+        Check(p, "Let Gruby chime in on his own (jokes, tips, questions) when it's quiet", e.ProactiveComments, v => e.ProactiveComments = v);
         Number(p, "…at most once every (s)", e.ProactiveIntervalSeconds, v => e.ProactiveIntervalSeconds = v);
         Check(p, "…and let him do small helpful things on his own (dismiss popups, skip ads…; never anything risky)", e.ProactiveActions, v => e.ProactiveActions = v);
         Check(p, "Speak up when a background task finishes", e.AnnounceTaskCompletion, v => e.AnnounceTaskCompletion = v);

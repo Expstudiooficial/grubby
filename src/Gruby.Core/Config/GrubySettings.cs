@@ -11,6 +11,21 @@ public enum MemoryApprovalMode { Automatic, RequireApproval }
 /// <summary>OneChat: every "Hey Gruby" continues the same conversation (default). NewChatEachTime: a fresh chat per activation.</summary>
 public enum ChatMode { OneChat, NewChatEachTime }
 
+/// <summary>Gruby's personality preset. Same Gruby, same skills and rules; only the style changes.</summary>
+public enum PersonaStyle
+{
+    /// <summary>The sharp-tongued best friend who roasts you, then helps (default: recommended for emotional damage).</summary>
+    Roast,
+    /// <summary>No roasts: a warm, funny friend who hangs out with you.</summary>
+    Cofriend,
+    /// <summary>Your loudest supporter: big energy, celebrates every win.</summary>
+    Hype,
+    /// <summary>Calm, laid-back, easygoing; soft humor, never in a rush.</summary>
+    Chill,
+    /// <summary>Sharp, efficient assistant with a dry wit; minimal small talk.</summary>
+    Pro,
+}
+
 /// <summary>How much screen video Gruby gets (only when screen video is on).</summary>
 public enum ScreenVideoDetail
 {
@@ -48,6 +63,7 @@ public sealed class GrubySettings
     // --- Voice & personality bounds --------------------------------------------------------
     public string Voice { get; set; } = "Puck";
     public string? LanguageCode { get; set; }
+    public PersonaStyle Personality { get; set; } = PersonaStyle.Roast;
     public int HumorIntensity { get; set; } = 8;          // 0..10
     public ProfanityLevel Profanity { get; set; } = ProfanityLevel.Mild;
     public string? UserName { get; set; }

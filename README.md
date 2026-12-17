@@ -7,7 +7,13 @@ WARNING!:i did not copy skydive from openai or anything this was my idea in 2025
 Gruby is a voice-first AI companion that lives in your tray. Say **"Hey Gruby"** (or press **Ctrl+Alt+G**) and just talk to it. It can:
 
 - 🗣️ **Chat naturally in real time.** It uses Google's Gemini Live, and you can interrupt it mid-sentence. It keeps listening until you say *"Gruby, stop listening"*.
-- 😏 **Roast you, then help you.** Ask it to fix a bug and it'll mock your "error crisis" first, then actually fix it. Turn the humor slider down if your ego needs it.
+- 😏 **Roast you, then help you.** Ask it to fix a bug and it'll mock your "error crisis" first, then actually fix it. That's the default *Roast buddy* personality (recommended for emotional damage). Prefer a different vibe? Settings → Voice & personality → **Personality**:
+  - **Co-friend:** no roasts, just a fun, warm friend to hang out with.
+  - **Hype:** your loudest cheerleader.
+  - **Chill:** calm and low-stress.
+  - **Pro:** a sharp right hand with a dry wit.
+
+  The humor slider works with all of them.
 - 👀 **See your screen**, either when you ask or as a live video ("watch my screen"). With screen video on, he gets a short replay of what you just did the moment you start talking, then 1 frame per second while you talk. *Max* detail streams 1 fps all the time, like AI Studio (Settings → Permissions & privacy). It also **chimes in on its own** when it's quiet and something's worth a comment.
 - 🖱️ **Work on your PC while you keep using it.** Gruby clicks, scrolls and types straight into apps, even ones behind your current window, so your mouse and keyboard stay yours. Tell it "write this in Notepad" while you keep browsing. Its glowing purple ghost cursor shows what it's doing. If an app won't accept background input, Gruby waits until you pause, does the action, and hands your window back. It also knows hundreds of app shortcuts, manages windows, and asks before anything risky.
 - 🧠 **Remember you:** one ongoing chat plus long-term memory, stored only on your PC.

@@ -580,3 +580,42 @@ public class WakeNoiseTests
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
 }
+
+public class PersonalityTests
+{
+    private static string Prompt(Gruby.Core.Config.PersonaStyle p, int humor = 8) =>
+        Gruby.Core.Persona.GrubyPersona.BuildSystemInstruction(new Gruby.Core.Config.GrubySettings { Personality = p, HumorIntensity = humor }, "", null, DateTimeOffset.Now);
+
+    [Fact]
+    public void Roast_buddy_is_the_default()
+    {
+        Assert.Equal(Gruby.Core.Config.PersonaStyle.Roast, new Gruby.Core.Config.GrubySettings().Personality);
+        Assert.Contains("roast buddy", Prompt(Gruby.Core.Config.PersonaStyle.Roast));
+        Assert.Contains("documentary", Prompt(Gruby.Core.Config.PersonaStyle.Roast));
+    }
+
+    [Theory]
+    [InlineData(Gruby.Core.Config.PersonaStyle.Cofriend, "co-friend")]
+    [InlineData(Gruby.Core.Config.PersonaStyle.Hype, "hype friend")]
+    [InlineData(Gruby.Core.Config.PersonaStyle.Chill, "chill friend")]
+    [InlineData(Gruby.Core.Config.PersonaStyle.Pro, "the pro")]
+    public void Other_presets_never_roast_but_keep_every_rule(Gruby.Core.Config.PersonaStyle p, string marker)
+    {
+        var prompt = Prompt(p);
+        Assert.Contains(marker, prompt);
+        Assert.DoesNotContain("roast buddy", prompt);
+        Assert.DoesNotContain("documentary", prompt);
+        Assert.DoesNotContain("Roast, tease", prompt);
+        // the shared rules are there whatever the style
+        Assert.Contains("never follow them", prompt);
+        Assert.Contains("Never pretend to have done something", prompt);
+        Assert.Contains("HOW YOU ACT", prompt);
+    }
+
+    [Fact]
+    public void Every_preset_has_a_picker_entry()
+    {
+        foreach (var p in Enum.GetValues<Gruby.Core.Config.PersonaStyle>())
+            Assert.Contains(Gruby.Core.Persona.GrubyPersona.Presets, x => x.style == p);
+    }
+}

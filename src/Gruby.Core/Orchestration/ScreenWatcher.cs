@@ -32,7 +32,7 @@ public sealed class ScreenWatcher : IDisposable
 
     public const string AmbientNudge =
         "[ambient — not from the user: nobody has spoken for a bit. The latest screen frame is in your video feed. " +
-        "This is your moment to be a buddy, not a butler: say ONE short line in the user's language: a roast, a joke, a tip, a question " +
+        "This is your moment to be a buddy, not a butler: say ONE short line in the user's language, in your personality's style: a joke, a tip, a question " +
         "about what they're doing, or an offer (\"want me to…?\"). Lean towards speaking. Stay silent only if you'd just repeat yourself " +
         "or they're clearly focused (a call, a game in a tense moment, typing fast). Don't mention this note.]";
 
