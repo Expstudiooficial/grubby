@@ -632,6 +632,15 @@ public partial class DashboardWindow : Window
         Hint(p, "High-risk actions (deleting outside the workspace, installs, sending messages…) always ask on screen.");
         Check(p, "Let Gruby look at the screen", e.ScreenObservationEnabled, v => e.ScreenObservationEnabled = v);
         Check(p, "Screen video: while Gruby listens, stream changed frames of my screen to him (or say “watch my screen”)", e.ScreenVideo, v => e.ScreenVideo = v);
+        var details = new[]
+        {
+            "Balanced: shows him what you just did when you start talking, 1 fps while you talk (recommended)",
+            "Max: 1 frame every second, all the time (like AI Studio; most tokens, up to ~15k/min)",
+            "Saver: a frame every few seconds",
+        };
+        Combo(p, "…screen video detail", details, details[e.ScreenVideoDetail switch { ScreenVideoDetail.Max => 1, ScreenVideoDetail.Saver => 2, _ => 0 }],
+            v => e.ScreenVideoDetail = v.StartsWith("Max") ? ScreenVideoDetail.Max : v.StartsWith("Saver") ? ScreenVideoDetail.Saver : ScreenVideoDetail.Balanced);
+        Hint(p, "Only frames where something changed are sent (about 250 tokens each). The last few seconds are kept in memory only during a conversation, never saved.");
         Check(p, "Show Gruby's ghost cursor when he moves/clicks (your own pointer is handed right back)", e.GhostCursor, v => e.GhostCursor = v);
         Check(p, "Let Gruby control mouse & keyboard", e.AllowDesktopControl, v => e.AllowDesktopControl = v);
         Check(p, "Work in the background: Gruby clicks, scrolls and types into apps without taking over my mouse (I keep using my PC)", e.BackgroundControl, v => e.BackgroundControl = v);

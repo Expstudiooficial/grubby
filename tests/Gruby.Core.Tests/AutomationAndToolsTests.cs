@@ -486,3 +486,35 @@ public class WorkTogetherTests
         Assert.NotEqual(a, c);
     }
 }
+
+public class ScreenVideoPolicyTests
+{
+    [Fact]
+    public void Cadence_per_detail_level()
+    {
+        var (s, send) = Gruby.Core.Orchestration.VideoPolicy.Cadence(Gruby.Core.Config.ScreenVideoDetail.Max, false, 2);
+        Assert.Equal(TimeSpan.FromSeconds(1), send);
+        (s, send) = Gruby.Core.Orchestration.VideoPolicy.Cadence(Gruby.Core.Config.ScreenVideoDetail.Balanced, true, 2);
+        Assert.Equal(TimeSpan.FromSeconds(1), send);
+        (s, send) = Gruby.Core.Orchestration.VideoPolicy.Cadence(Gruby.Core.Config.ScreenVideoDetail.Balanced, false, 2);
+        Assert.Equal(TimeSpan.FromSeconds(3), send);
+        Assert.Equal(TimeSpan.FromSeconds(1), s); // still keeps a 1 fps local replay for when you start talking
+        (s, send) = Gruby.Core.Orchestration.VideoPolicy.Cadence(Gruby.Core.Config.ScreenVideoDetail.Saver, true, 2);
+        Assert.Equal(TimeSpan.FromSeconds(2), send);
+    }
+
+    [Fact]
+    public void PreRoll_replays_recent_unsent_frames_oldest_first()
+    {
+        var now = DateTimeOffset.Now;
+        var frames = new List<(DateTimeOffset, bool)>
+        {
+            (now.AddSeconds(-9.5), false), // too old
+            (now.AddSeconds(-7), false), (now.AddSeconds(-6), true), (now.AddSeconds(-5), false),
+            (now.AddSeconds(-4), false), (now.AddSeconds(-2), false), (now.AddSeconds(-1), false),
+        };
+        var pick = Gruby.Core.Orchestration.VideoPolicy.PreRoll(frames, now);
+        Assert.Equal(new[] { 3, 4, 5, 6 }, pick); // newest 4 unsent within 8 s, in time order
+        Assert.Empty(Gruby.Core.Orchestration.VideoPolicy.PreRoll(new List<(DateTimeOffset, bool)>(), now));
+    }
+}

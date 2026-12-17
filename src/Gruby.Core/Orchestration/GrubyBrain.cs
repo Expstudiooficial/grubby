@@ -402,6 +402,9 @@ public sealed class GrubyBrain : IAsyncDisposable
     }
 
     /// <summary>Push one screen frame into the live conversation (screen "video" mode).</summary>
+    /// <summary>The user is talking right now (in an active conversation).</summary>
+    public bool UserIsSpeaking => _active && _vad.IsSpeaking;
+
     public Task<bool> SendVideoFrameAsync(byte[] jpeg)
     {
         var session = _session;

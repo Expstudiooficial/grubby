@@ -11,6 +11,17 @@ public enum MemoryApprovalMode { Automatic, RequireApproval }
 /// <summary>OneChat: every "Hey Gruby" continues the same conversation (default). NewChatEachTime: a fresh chat per activation.</summary>
 public enum ChatMode { OneChat, NewChatEachTime }
 
+/// <summary>How much screen video Gruby gets (only when screen video is on).</summary>
+public enum ScreenVideoDetail
+{
+    /// <summary>A changed frame every few seconds.</summary>
+    Saver,
+    /// <summary>When you start talking he gets the last few seconds of what you did; 1 fps while you talk; slower otherwise.</summary>
+    Balanced,
+    /// <summary>1 changed frame per second, all the time (like AI Studio's screen sharing). Uses the most tokens.</summary>
+    Max,
+}
+
 /// <summary>
 /// User-adjustable settings. Note: Gruby's core personality is NOT here on purpose:
 /// it is developer-defined in <see cref="Persona.GrubyPersona"/> and only tunable within bounds
@@ -77,6 +88,7 @@ public sealed class GrubySettings
     /// <summary>While Gruby is listening, stream your screen to him like a low-fps video (only changed frames).</summary>
     public bool ScreenVideo { get; set; } = false;
     public double ScreenVideoIntervalSeconds { get; set; } = 2.0;
+    public ScreenVideoDetail ScreenVideoDetail { get; set; } = ScreenVideoDetail.Balanced;
     /// <summary>Let Gruby chime in on his own (a quip, a tip, a roast) when things go quiet.</summary>
     public bool ProactiveComments { get; set; } = true;
     public int ProactiveIntervalSeconds { get; set; } = 30;
