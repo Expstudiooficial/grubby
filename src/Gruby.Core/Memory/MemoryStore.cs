@@ -326,6 +326,7 @@ public sealed class MemoryStore
                 {
                     sb.AppendLine("Most recent exchanges (oldest first):");
                     foreach (var r in rendered) sb.AppendLine(r);
+                    sb.AppendLine("(These already happened and were already answered: don't repeat or re-answer them. Continue from here.)");
                 }
             }
         }

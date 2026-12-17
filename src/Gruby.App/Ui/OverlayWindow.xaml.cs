@@ -66,7 +66,7 @@ public partial class OverlayWindow : Window
             if (owner is not null) ShowIndicator("\U0001F5B1  Gruby is using your mouse/keyboard. Move the mouse to take over · press Esc three times to stop everything.", 3600);
             else HideIndicator();
         });
-        host.Lease.SuspendedByUser += () => Ui(() => ShowIndicator("✋  You took over: Gruby paused its desktop control.", 4));
+        host.Lease.SuspendedByUser += () => Ui(() => ShowIndicator("✋  Your turn: Gruby waits a moment, then carries on.", 4));
         host.Settings.Changed += _ => Ui(ApplySettings);
 
         _hideTimer.Tick += (_, _) => AutoHideTick();

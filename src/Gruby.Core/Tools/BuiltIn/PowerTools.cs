@@ -425,7 +425,7 @@ public static class PowerTools
                 if (d.Input is null || d.Clipboard is null) return ToolResult.Fail("No keyboard/clipboard access.");
                 if (!d.Settings().AllowDesktopControl) return ToolResult.Fail("Mouse & keyboard control is turned off in Gruby's settings.");
                 var before = d.Clipboard.GetText();
-                await d.Lease.AcquireAsync(ctx.Caller.Id, TimeSpan.FromSeconds(10), ctx.CancellationToken);
+                await d.Lease.AcquireAsync(ctx.Caller.Id, TimeSpan.FromSeconds(10), ctx.CancellationToken, respectUser: false);
                 try
                 {
                     d.Clipboard.SetText("\u200B"); // marker: tells "nothing selected" apart from "same text"

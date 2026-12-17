@@ -71,8 +71,11 @@ public sealed class ScreenWatcher : IDisposable
         var now = DateTimeOffset.Now;
         bool wantVideo = s.ScreenVideo && now - _lastFrame >= TimeSpan.FromSeconds(s.ScreenVideoIntervalSeconds);
         var quiet = _brain.QuietFor;
+        // Each remark nobody answers doubles the wait (up to 8×): a buddy who keeps talking to a silent room gets annoying fast.
+        double backoff = Math.Pow(2, Math.Min(3, _brain.UnansweredAmbient));
+        var interval = TimeSpan.FromSeconds(s.ProactiveIntervalSeconds * backoff);
         bool wantNudge = s.ProactiveComments && quiet >= TimeSpan.FromSeconds(Math.Min(s.ProactiveIntervalSeconds, 25)) &&
-                         now - _lastNudge >= TimeSpan.FromSeconds(s.ProactiveIntervalSeconds);
+                         now - _lastNudge >= interval;
         if (!wantVideo && !wantNudge) return;
 
         var fg = _desktop.Windows?.Foreground();
@@ -104,11 +107,17 @@ public sealed class ScreenWatcher : IDisposable
         {
             _lastNudge = now;
             _lastNudgeThumb = thumb;
-            var nudge = AmbientNudge + (s.ProactiveActions && s.AllowDesktopControl ? AmbientActNudge : "");
+            var nudge = AmbientNudge + (s.ProactiveActions && s.AllowDesktopControl ? AmbientActNudge : "") + RecentNote(_brain.RecentAmbientRemarks);
             if (_brain.SendAmbientAsync(nudge).GetAwaiter().GetResult())
                 Log.Info("screenwatch", "Ambient nudge sent");
         }
     }
+
+    /// <summary>Lists what he already said on his own, so he says something new (or nothing) instead of the same joke again.</summary>
+    public static string RecentNote(IReadOnlyList<string> remarks) =>
+        remarks.Count == 0 ? "" :
+        " [You already said these on your own recently; don't repeat them or their topic: " +
+        string.Join(" | ", remarks.TakeLast(4).Select(r => "\"" + r + "\"")) + "]";
 
     public void Dispose() => _timer.Dispose();
 }

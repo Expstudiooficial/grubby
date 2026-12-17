@@ -23,6 +23,11 @@ public sealed class DesktopContext
     public IClipboard? Clipboard { get; init; }
     public IAgentCursor? Cursor { get; init; }
     public required DesktopLease Lease { get; init; }
+    /// <summary>Time since the HUMAN last touched mouse/keyboard (Gruby's own injected input doesn't count).</summary>
+    public Func<TimeSpan>? HumanIdle { get; init; }
+    public TimeSpan UserIdle() => HumanIdle?.Invoke() ?? Background?.UserIdleTime() ?? TimeSpan.FromHours(1);
+    /// <summary>The user is moving the mouse / typing right now.</summary>
+    public bool UserBusy() => UserIdle() < TimeSpan.FromMilliseconds(300);
     public required Func<GrubySettings> Settings { get; init; }
     public NetworkLedger? Ledger { get; init; }
     /// <summary>Raised whenever a screenshot is about to be sent to a model (for the visible indicator).</summary>
@@ -177,8 +182,8 @@ public static class DesktopTools
                     var ct = ctx.CancellationToken;
                     return await RealInputAsync(d, ctx, win, () =>
                     {
-                        HandsOnInput.GlideAndClick(d.Input!, hx, hy, MouseButton.Left, 1, ct);
-                        if (setValue) { d.Input!.PressKeys("ctrl+a"); HandsOnInput.Type(d.Input!, a.Str("value"), ct); }
+                        HandsOnInput.GlideAndClick(d.Input!, hx, hy, MouseButton.Left, 1, ct, d.UserBusy);
+                        if (setValue) { d.Input!.PressKeys("ctrl+a"); HandsOnInput.Type(d.Input!, a.Str("value"), ct, d.UserBusy); }
                     }, null, setValue ? "filled (hands-on)" : "clicked (hands-on)", restoreFocus: false);
                 }
                 if (known && d.Cursor is not null && d.Settings().GhostCursor)
@@ -510,7 +515,7 @@ public static class DesktopTools
         return await RealInputAsync(d, ctx, win, () =>
         {
             var userPos = input.CursorPosition();
-            if (handsOn && action is not ("scroll" or "drag")) HandsOnInput.Glide(input, px, py, mct);
+            if (handsOn && action is not ("scroll" or "drag")) HandsOnInput.Glide(input, px, py, mct, d.UserBusy);
             if (hold is not null) input.KeyDown(hold);
             try
             {
@@ -584,7 +589,9 @@ public static class DesktopTools
         if (action != "list_shortcuts" && win is not null && DesktopContext.IsBlocked(win, s))
             return ToolResult.Fail($"That app ({win.ProcessName}) is excluded from automation by the user.");
         // Typing into a window that isn't in front goes straight into that window; the user keeps typing wherever they are.
-        bool background = s.BackgroundControl && !s.HandsOn && win is not null && !win.IsForeground && d.Background is not null;
+        // Typing into a window behind the user's goes straight into it; so does typing into the front window while the user is
+        // moving the mouse (posted keys don't touch their pointer). Apps that ignore posted keys fall back to real keys.
+        bool background = s.BackgroundControl && !s.HandsOn && win is not null && d.Background is not null && (!win.IsForeground || d.UserBusy());
         bool handsOn = s.HandsOn;
         var kct = ctx.CancellationToken;
         switch (action)
@@ -638,7 +645,7 @@ public static class DesktopTools
                 void Real()
                 {
                     if (text.Length > (handsOn ? 400 : 200)) input.PasteText(text);
-                    else if (handsOn) HandsOnInput.Type(input, text, kct); // key by key, at a human-ish pace
+                    else if (handsOn) HandsOnInput.Type(input, text, kct, d.UserBusy); // key by key, at a human-ish pace
                     else if (text.Length > 0) input.TypeText(text);
                     if (enter) input.PressKeys("enter");
                 }
@@ -680,7 +687,7 @@ public static class DesktopTools
         var w = FindWindow(d, a);
         if (w is null) return ToolResult.Fail("No matching window. Use look(mode=windows).");
         if (DesktopContext.IsBlocked(w, d.Settings())) return ToolResult.Fail("That application is excluded from automation by the user.");
-        await d.Lease.AcquireAsync(ctx.Caller.Id, LeaseTimeout(ctx), ctx.CancellationToken);
+        await d.Lease.AcquireAsync(ctx.Caller.Id, LeaseTimeout(ctx), ctx.CancellationToken, respectUser: false);
         var action = a.Str("action");
         bool ok;
         switch (action)
@@ -819,12 +826,11 @@ public static class DesktopTools
         string? did = null, bool restoreFocus = true)
     {
         var ct = ctx.CancellationToken;
-        if (d.Background is not null)
-        {
-            var until = DateTimeOffset.Now + (ctx.Caller.IsWorker ? TimeSpan.FromSeconds(45) : TimeSpan.FromSeconds(6));
-            while (d.Background.UserIdleTime() < TimeSpan.FromMilliseconds(650) && DateTimeOffset.Now < until) await Task.Delay(100, ct);
-        }
-        await d.Lease.AcquireAsync(ctx.Caller.Id, LeaseTimeout(ctx), ct);
+        // Slip in during a natural pause in the user's input (they keep working; we don't fight their mouse). If they never
+        // pause, go anyway after a short wait: a click takes a few milliseconds and their pointer is put right back.
+        var until = DateTimeOffset.Now + (ctx.Caller.IsWorker ? TimeSpan.FromSeconds(20) : TimeSpan.FromSeconds(3));
+        while (d.UserIdle() < TimeSpan.FromMilliseconds(400) && DateTimeOffset.Now < until) await Task.Delay(60, ct);
+        await d.Lease.AcquireAsync(ctx.Caller.Id, LeaseTimeout(ctx), ct, respectUser: false);
         var s = d.Settings();
         var fg = d.Windows?.Foreground();
         if (fg is not null && DesktopContext.IsBlocked(fg, s) && (win is null || win.Handle == fg.Handle))
@@ -838,9 +844,11 @@ public static class DesktopTools
         var rect = win?.Bounds ?? fg?.Bounds ?? (d.LastObservation.TryGetValue(ctx.Caller.Id, out var obs) ? obs.Rect : default);
         byte[]? before = null;
         if (d.Screen is not null && !rect.IsEmpty) before = d.Screen.Thumbnail(rect, FrameDiff.ThumbW, FrameDiff.ThumbH);
+        d.Lease.BeginRealInput();
         try { await Task.Run(act, ct); }
         catch (InvalidOperationException ex) { return ToolResult.Fail(ex.Message); }
         catch (ArgumentException ex) { return ToolResult.Fail(ex.Message); }
+        finally { d.Lease.EndRealInput(); }
         d.Lease.Touch(ctx.Caller.Id);
         await Task.Delay(300, ct);
         var result = new JsonObject { ["done"] = did is null ? JsonValue.Create(true) : JsonValue.Create(did), ["how"] = "real input" };
@@ -891,34 +899,59 @@ public static class HandsOnInput
         return list;
     }
 
-    public static void Glide(IInputController input, int x, int y, CancellationToken ct)
+    /// <summary>While the user is moving their mouse or typing, wait (up to a few seconds) instead of fighting them.</summary>
+    public static bool WaitForUser(Func<bool>? userBusy, CancellationToken ct, int maxMs = 8000)
     {
-        var from = input.CursorPosition();
-        double dist = Math.Sqrt(Math.Pow(x - from.x, 2) + Math.Pow(y - from.y, 2));
-        if (dist < 3) return;
-        int ms = (int)Math.Clamp(180 + dist * 0.35, 220, 650);
-        int steps = Math.Max(8, ms / 12);
-        foreach (var (px, py) in Path(from, (x, y), steps))
+        if (userBusy is null || !userBusy()) return false;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        int calm = 0;
+        while (sw.ElapsedMilliseconds < maxMs && !ct.IsCancellationRequested)
         {
-            if (ct.IsCancellationRequested) return;
-            input.MoveMouse(px, py);
-            Thread.Sleep(ms / steps);
+            Thread.Sleep(50);
+            calm = userBusy() ? 0 : calm + 50;
+            if (calm >= 400) break;
         }
+        return true;
+    }
+
+    public static void Glide(IInputController input, int x, int y, CancellationToken ct, Func<bool>? userBusy = null)
+    {
+        for (int attempt = 0; attempt < 4 && !ct.IsCancellationRequested; attempt++)
+        {
+            WaitForUser(userBusy, ct);
+            var from = input.CursorPosition();
+            double dist = Math.Sqrt(Math.Pow(x - from.x, 2) + Math.Pow(y - from.y, 2));
+            if (dist < 3) break;
+            int ms = (int)Math.Clamp(180 + dist * 0.35, 220, 650);
+            int steps = Math.Max(8, ms / 12);
+            bool interrupted = false;
+            foreach (var (px, py) in Path(from, (x, y), steps))
+            {
+                if (ct.IsCancellationRequested) return;
+                if (userBusy?.Invoke() == true) { interrupted = true; break; } // the user grabbed the mouse: let them, then re-plan
+                input.MoveMouse(px, py);
+                Thread.Sleep(ms / steps);
+            }
+            if (!interrupted) break;
+        }
+        WaitForUser(userBusy, ct);
+        input.MoveMouse(x, y);
         Thread.Sleep(70); // a beat before the click, so it's visible
     }
 
-    public static void GlideAndClick(IInputController input, int x, int y, MouseButton button, int clicks, CancellationToken ct)
+    public static void GlideAndClick(IInputController input, int x, int y, MouseButton button, int clicks, CancellationToken ct, Func<bool>? userBusy = null)
     {
-        Glide(input, x, y, ct);
+        Glide(input, x, y, ct, userBusy);
         if (!ct.IsCancellationRequested) input.Click(x, y, button, clicks);
     }
 
-    public static void Type(IInputController input, string text, CancellationToken ct)
+    public static void Type(IInputController input, string text, CancellationToken ct, Func<bool>? userBusy = null)
     {
         var rnd = new Random();
         foreach (var ch in text)
         {
             if (ct.IsCancellationRequested) return;
+            WaitForUser(userBusy, ct); // the user is typing too: let them finish, then continue
             if (ch == '\n') input.PressKeys("enter"); else if (ch != '\r') input.TypeText(ch.ToString());
             Thread.Sleep(ch == ' ' ? rnd.Next(30, 70) : rnd.Next(18, 45));
         }

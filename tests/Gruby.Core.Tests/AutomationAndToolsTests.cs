@@ -401,3 +401,88 @@ public class HandsOnTests
         Assert.Contains("HANDS-ON", Gruby.Core.Persona.GrubyPersona.BuildSystemInstruction(s, "", null, DateTimeOffset.Now));
     }
 }
+
+public class WorkTogetherTests
+{
+    private sealed class FakeInput : IInputController
+    {
+        public (int x, int y) Pos = (0, 0);
+        public List<(int, int)> Moves = new();
+        public List<string> Typed = new();
+        public int Clicks;
+        public void MoveMouse(int x, int y) { Pos = (x, y); lock (Moves) Moves.Add((x, y)); }
+        public void Click(int x, int y, MouseButton button, int clicks) { Pos = (x, y); Clicks++; }
+        public void MouseDown(MouseButton button) { }
+        public void MouseUp(MouseButton button) { }
+        public void Drag(int fromX, int fromY, int toX, int toY, MouseButton button, int durationMs) { }
+        public void Scroll(int x, int y, int deltaClicks, bool horizontal) { }
+        public void TypeText(string text) { lock (Typed) Typed.Add(text); }
+        public void PressKeys(string combo, int repeat = 1) { }
+        public void PasteText(string text) { }
+        public (int x, int y) CursorPosition() => Pos;
+        public void KeyDown(string combo) { }
+        public void KeyUp(string combo) { }
+        public void ReleaseAll() { }
+    }
+
+    [Fact]
+    public async Task Moving_your_mouse_never_blocks_gruby_and_only_pauses_real_input_in_progress()
+    {
+        var lease = new Gruby.Core.Desktop.DesktopLease();
+        int paused = 0;
+        lease.SuspendedByUser += () => paused++;
+        await lease.AcquireAsync("live", TimeSpan.FromSeconds(1), CancellationToken.None, respectUser: false);
+        lease.OnUserInput();                                   // the user moves their mouse between Gruby's actions
+        Assert.Equal(0, paused);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await lease.AcquireAsync("live", TimeSpan.FromSeconds(1), CancellationToken.None, respectUser: false);
+        Assert.True(sw.ElapsedMilliseconds < 500, "cooperative acquire must not wait for the user");
+        lease.BeginRealInput();
+        lease.OnUserInput();                                   // ...or while Gruby is mid-click
+        lease.EndRealInput();
+        Assert.Equal(1, paused);
+    }
+
+    [Fact]
+    public void Hands_on_glide_lets_the_user_have_the_mouse_then_finishes()
+    {
+        var input = new FakeInput { Pos = (0, 0) };
+        int calls = 0;
+        bool Busy() { calls++; return calls is > 3 and < 12; } // the user grabs the mouse briefly mid-glide
+        HandsOnInput.GlideAndClick(input, 800, 400, MouseButton.Left, 1, CancellationToken.None, Busy);
+        Assert.Equal((800, 400), input.Pos);
+        Assert.Equal(1, input.Clicks);
+    }
+
+    [Fact]
+    public void Hands_on_typing_waits_while_the_user_types()
+    {
+        var input = new FakeInput();
+        int calls = 0;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        HandsOnInput.Type(input, "hi there", CancellationToken.None, () => ++calls < 5);
+        Assert.Equal("hi there", string.Concat(input.Typed));
+        Assert.True(sw.ElapsedMilliseconds >= 400, "should have waited for the user to stop");
+    }
+
+    [Fact]
+    public void Ambient_nudge_lists_what_he_already_said()
+    {
+        Assert.Equal("", ScreenWatcherNote(Array.Empty<string>()));
+        var note = ScreenWatcherNote(new[] { "nice tabs, hoarder", "still on reddit?" });
+        Assert.Contains("nice tabs, hoarder", note);
+        Assert.Contains("don't repeat", note);
+    }
+
+    private static string ScreenWatcherNote(IReadOnlyList<string> r) => Gruby.Core.Orchestration.ScreenWatcher.RecentNote(r);
+
+    [Fact]
+    public void Duplicate_detection_key_depends_on_arguments()
+    {
+        var a = Gruby.Core.Orchestration.GrubyBrain.CallKey("keyboard", JsonNode.Parse("""{"action":"type","text":"hello"}""")!.AsObject());
+        var b = Gruby.Core.Orchestration.GrubyBrain.CallKey("keyboard", JsonNode.Parse("""{"action":"type","text":"hello"}""")!.AsObject());
+        var c = Gruby.Core.Orchestration.GrubyBrain.CallKey("keyboard", JsonNode.Parse("""{"action":"type","text":"bye"}""")!.AsObject());
+        Assert.Equal(a, b);
+        Assert.NotEqual(a, c);
+    }
+}

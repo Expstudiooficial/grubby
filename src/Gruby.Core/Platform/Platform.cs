@@ -180,6 +180,8 @@ public interface IUserActivityMonitor
 {
     event Action? UserInput;
     DateTimeOffset LastUserInput { get; }
+    /// <summary>Whether the input hooks are running right now (LastUserInput is only fresh while they are).</summary>
+    bool Enabled => true;
 }
 
 public sealed record AudioDevice(string Id, string Name, bool IsDefault);

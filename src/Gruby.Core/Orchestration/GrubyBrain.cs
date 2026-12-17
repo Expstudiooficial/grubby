@@ -517,6 +517,17 @@ public sealed class GrubyBrain : IAsyncDisposable
     }
 
     /// <summary>How long nobody (user or Gruby) has said anything in the active conversation.</summary>
+    // ---- anti-repetition for chiming in: remember what he said on his own, and back off when nobody answers
+    private volatile bool _ambientPending;
+    private int _unansweredAmbient;
+    private readonly LinkedList<string> _ambientRemarks = new();
+
+    /// <summary>What Gruby said on his own recently (newest last), so the next nudge can tell him not to repeat it.</summary>
+    public IReadOnlyList<string> RecentAmbientRemarks { get { lock (_ambientRemarks) return _ambientRemarks.ToList(); } }
+
+    /// <summary>Remarks in a row the user didn't respond to: the watcher waits longer each time.</summary>
+    public int UnansweredAmbient => Volatile.Read(ref _unansweredAmbient);
+
     public TimeSpan QuietFor =>
         !_active || State != BrainState.Listening || _vad.IsSpeaking || (_speaker?.IsPlaying ?? false) || !_pendingCalls.IsEmpty
             ? TimeSpan.Zero
@@ -531,6 +542,8 @@ public sealed class GrubyBrain : IAsyncDisposable
         var session = _session;
         if (!_active || session?.IsConnected != true || QuietFor == TimeSpan.Zero) return false;
         _lastActivity = DateTimeOffset.Now;
+        _ambientPending = true;
+        Interlocked.Increment(ref _unansweredAmbient);
         await PaceLiveAsync().ConfigureAwait(false);
         return await session.SendTextAsync(text).ConfigureAwait(false);
     }
@@ -653,7 +666,45 @@ public sealed class GrubyBrain : IAsyncDisposable
         if (stillWanted.Count > 0) await session.SendToolResponsesAsync(stillWanted).ConfigureAwait(false);
     }
 
+    /// <summary>Tools that change something: the same call (same arguments) twice within a few seconds is almost always the
+    /// model repeating itself (e.g. after a reconnect), and would type twice / click twice.</summary>
+    private static readonly HashSet<string> SideEffectTools = new(StringComparer.Ordinal)
+    {
+        "mouse", "keyboard", "element", "window", "app", "system", "pc_control", "automation", "delegate_task", "notes", "remember",
+        "update_task", "cancel_task", "write_file", "edit_file", "terminal",
+    };
+    private readonly Dictionary<string, (DateTimeOffset at, JsonObject result)> _recentCalls = new();
+
+    internal static readonly TimeSpan DuplicateWindow = TimeSpan.FromSeconds(2.5);
+    internal static string CallKey(string name, JsonObject? args) => name + "|" + (args?.ToJsonString() ?? "");
+
     private async Task<FunctionResponsePayload> ExecuteAsync(FunctionCall call, string? scheduling, CancellationToken ct)
+    {
+        if (SideEffectTools.Contains(call.Name))
+        {
+            var key = CallKey(call.Name, call.Args);
+            lock (_recentCalls)
+            {
+                foreach (var k in _recentCalls.Where(kv => DateTimeOffset.Now - kv.Value.at > TimeSpan.FromSeconds(10)).Select(kv => kv.Key).ToList())
+                    _recentCalls.Remove(k);
+                bool scroll = call.Name == "mouse" && (call.Args?["action"]?.ToString() == "scroll"); // "scroll more" repeats on purpose
+                bool pressRepeat = call.Name == "keyboard" && call.Args?["action"]?.ToString() is "press" or "shortcut";
+                if (!scroll && !pressRepeat && _recentCalls.TryGetValue(key, out var prev) && DateTimeOffset.Now - prev.at < DuplicateWindow)
+                {
+                    Log.Info("brain", $"Ignored a duplicate {call.Name} call (same arguments {(DateTimeOffset.Now - prev.at).TotalSeconds:0.0}s apart)");
+                    var dup = (JsonObject)prev.result.DeepClone();
+                    dup["note"] = "Duplicate call ignored: this exact action was just done a moment ago (result above). If you really meant to do it twice, call it again in a few seconds; otherwise check the screen.";
+                    return new FunctionResponsePayload(call.Id, call.Name, dup, scheduling, Array.Empty<ImageData>());
+                }
+            }
+            var payload = await ExecuteCoreAsync(call, scheduling, ct).ConfigureAwait(false);
+            lock (_recentCalls) _recentCalls[key] = (DateTimeOffset.Now, (JsonObject)payload.Response.DeepClone());
+            return payload;
+        }
+        return await ExecuteCoreAsync(call, scheduling, ct).ConfigureAwait(false);
+    }
+
+    private async Task<FunctionResponsePayload> ExecuteCoreAsync(FunctionCall call, string? scheduling, CancellationToken ct)
     {
         // A tool must ALWAYS answer: an unanswered call leaves the model waiting forever ("stuck thinking").
         ToolResult result;
@@ -747,7 +798,16 @@ public sealed class GrubyBrain : IAsyncDisposable
             if (u.Length > 0 || g.Length > 0) _memory.TouchChat(_conversationId);
         }
         catch (Exception ex) { Log.Error("brain", "Transcript write failed", ex); }
-        if (u.Length > 0) UserTranscript?.Invoke(u, true);
+        if (u.Length > 0) { UserTranscript?.Invoke(u, true); Interlocked.Exchange(ref _unansweredAmbient, 0); }
+        if (_ambientPending && g.Length > 0 && u.Length == 0)
+        {
+            lock (_ambientRemarks)
+            {
+                _ambientRemarks.AddLast(g.Length > 160 ? g[..160] + "…" : g);
+                while (_ambientRemarks.Count > 6) _ambientRemarks.RemoveFirst();
+            }
+        }
+        if (g.Length > 0 || u.Length > 0) _ambientPending = false;
         _userTurn.Clear();
         _grubyTurn.Clear();
     }

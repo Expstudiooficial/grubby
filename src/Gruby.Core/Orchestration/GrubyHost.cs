@@ -108,6 +108,10 @@ public sealed class GrubyHost : IAsyncDisposable
         {
             Screen = platform.Screen, Input = platform.Input, Windows = platform.Windows, Apps = platform.Apps,
             System = platform.System, Uia = platform.Uia, Background = platform.Background, Clipboard = platform.Clipboard, Cursor = platform.Cursor, Lease = Lease, Settings = () => Settings.Current, Ledger = Ledger,
+            // The hook (ignores Gruby's own injected input) only runs while Gruby drives the desktop; otherwise Windows' idle timer.
+            HumanIdle = platform.UserActivity is { } ua
+                ? () => ua.Enabled ? DateTimeOffset.Now - ua.LastUserInput : platform.Background?.UserIdleTime() ?? TimeSpan.FromHours(1)
+                : null,
         };
         Tools.RegisterAll(FileTools.Create(guard, Backups, () => paths.DefaultWorkspace));
         Tools.Register(TerminalTool.Create(() => paths.DefaultWorkspace, () => Settings.Current.AllowTerminal));
@@ -261,6 +265,8 @@ public sealed class GrubyHost : IAsyncDisposable
         }
     }
 
+    private string? _warnedModel;
+
     public string ResolveWorkerModel()
     {
         var want = Settings.Current.WorkerModel;
@@ -274,7 +280,11 @@ public sealed class GrubyHost : IAsyncDisposable
         var flashLite = ModelCatalog.PickNewestFlashLite(AvailableModels) ?? FallbackWorkerModel;
         if (want == "auto" || AvailableModels.Count == 0) return want == "auto" ? flashLite : want;
         var m = ModelCatalog.Match(AvailableModels, want);
-        if (m is null) Log.Warn("models", $"No model matching “{want}” is available to this key; subagents use {flashLite}.");
+        if (m is null && _warnedModel != want)
+        {
+            _warnedModel = want;
+            Log.Warn("models", $"No model matching “{want}” is available to this key; subagents use {flashLite}.");
+        }
         return m ?? flashLite;
     }
 
