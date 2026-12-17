@@ -724,3 +724,44 @@ public class AppLinkAndTypingTests
         Assert.Equal(1, DesktopTools.Pace(new Gruby.Core.Config.GrubySettings { HandsOnPace = 0.3 }));
     }
 }
+
+public class LookFirstAndHonestyTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 17, 18, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void Clicking_x_y_needs_a_recent_look()
+    {
+        Assert.NotNull(DesktopTools.LookGate(null, Now));                 // never looked
+        Assert.NotNull(DesktopTools.LookGate(Now.AddMinutes(-3), Now));   // stale look
+        Assert.Null(DesktopTools.LookGate(Now.AddSeconds(-10), Now));     // fresh look
+    }
+
+    [Fact]
+    public void A_click_that_changed_nothing_is_reported_as_not_done()
+    {
+        var miss = DesktopTools.Verdict("click", Gruby.Core.Tools.ToolResult.Success(new JsonObject { ["done"] = true, ["changed"] = false }));
+        Assert.StartsWith("NO", miss.Data["verified"]!.GetValue<string>());
+        var hit = DesktopTools.Verdict("click", Gruby.Core.Tools.ToolResult.Success(new JsonObject { ["done"] = true, ["changed"] = true }));
+        Assert.StartsWith("yes", hit.Data["verified"]!.GetValue<string>());
+        var hover = DesktopTools.Verdict("move", Gruby.Core.Tools.ToolResult.Success(new JsonObject { ["changed"] = false }));
+        Assert.False(hover.Data.ContainsKey("verified"));
+    }
+
+    [Fact]
+    public void Hands_on_picks_the_front_browser_then_the_topmost_one()
+    {
+        WindowInfo W(long h, string proc, bool fg, bool min = false) => new(h, "t" + h, proc, 1, "c", new ScreenRect(0, 0, 800, 600), fg, min, false, 0);
+        Assert.Equal(3, DesktopTools.FindBrowser(new[] { W(1, "notepad", true), W(2, "firefox", false, min: true), W(3, "chrome", false) })!.Handle);
+        Assert.Equal(2, DesktopTools.FindBrowser(new[] { W(1, "chrome", false), W(2, "msedge", true) })!.Handle);
+        Assert.Null(DesktopTools.FindBrowser(new[] { W(1, "notepad", true) }));
+    }
+
+    [Fact]
+    public void Hands_on_event_tells_him_to_work_visibly()
+    {
+        Assert.Contains("ON", Gruby.Core.Persona.GrubyPersona.HandsOnEvent(true));
+        Assert.Contains("look at the screen first", Gruby.Core.Persona.GrubyPersona.HandsOnEvent(true));
+        Assert.Contains("OFF", Gruby.Core.Persona.GrubyPersona.HandsOnEvent(false));
+    }
+}

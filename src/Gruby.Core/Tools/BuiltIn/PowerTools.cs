@@ -410,6 +410,12 @@ public static class PowerTools
                     "maps" => "https://www.google.com/maps/search/" + Uri.EscapeDataString(q),
                     _ => "https://www.google.com/search?q=" + Uri.EscapeDataString(q),
                 };
+                if (d.Settings().HandsOn) // type it into the browser like a person (a plain web search goes straight into the address bar)
+                {
+                    var shown = await DesktopTools.BrowseVisiblyAsync(d, ctx, action == "web_search" ? q : url,
+                        action switch { "youtube" => "YouTube: " + q, "maps" => "Maps: " + q, _ => "Searching: " + q });
+                    if (shown is not null) return shown;
+                }
                 return d.Apps?.OpenWithDefault(url) == true ? ToolResult.Success($"Opened {action.Replace('_', ' ')} results for “{q}”.") : ToolResult.Fail("Couldn't open the browser.");
             }
             case "notify":

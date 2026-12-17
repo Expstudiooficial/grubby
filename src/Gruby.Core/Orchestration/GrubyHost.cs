@@ -7,6 +7,7 @@ using Gruby.Core.Diagnostics;
 using Gruby.Core.Gemini;
 using Gruby.Core.Gemini.Live;
 using Gruby.Core.Memory;
+using Gruby.Core.Persona;
 using Gruby.Core.Platform;
 using Gruby.Core.Security;
 using Gruby.Core.Storage;
@@ -161,6 +162,30 @@ public sealed class GrubyHost : IAsyncDisposable
             SummarizeAsync);
         Brain.AttachSpeakerEvents();
         Tools.Register(Brain.Missions.CreateTool());
+        // Hands-on toggled mid-conversation: tell Gruby right away (his instructions were written when the chat started).
+        bool handsOn = Settings.Current.HandsOn;
+        Settings.Changed += s =>
+        {
+            if (s.HandsOn == handsOn) return;
+            handsOn = s.HandsOn;
+            if (Brain.IsActive) Brain.DeliverEvent(GrubyPersona.HandsOnEvent(s.HandsOn), wake: false);
+        };
+        Tools.Register(new ToolDefinition
+        {
+            Name = "hands_on",
+            Description = "Turn hands-on mode on/off when the user asks (\"do it with your cursor\", \"show me how\", \"do it the cool way\", " +
+                          "\"just do it fast\"). On: you work visibly with your own cursor, Windows search and the browser's address bar.",
+            Parameters = Schema.Object().Bool("on", "true = hands-on, false = quick mode.", required: true).Build(),
+            Audience = ToolAudience.Live,
+            BaseRisk = RiskLevel.Safe,
+            Handler = (a, _) =>
+            {
+                bool on = a.Bool("on");
+                handsOn = on; // the result below already tells him; no extra event
+                Settings.Update(x => x.HandsOn = on);
+                return Task.FromResult(ToolResult.Success(GrubyPersona.HandsOnEvent(on)));
+            },
+        });
         Tools.Register(new ToolDefinition
         {
             Name = "stop_listening",

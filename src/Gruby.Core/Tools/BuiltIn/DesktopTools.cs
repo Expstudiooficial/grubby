@@ -135,7 +135,7 @@ public static class DesktopTools
             BaseRisk = RiskLevel.Low,
             Timeout = TimeSpan.FromSeconds(30),
             IsEnabled = desktopOn,
-            Handler = (a, ctx) => Mouse(d, a, ctx),
+            Handler = async (a, ctx) => Verdict(a.Str("action", "click"), await Mouse(d, a, ctx)),
         };
 
         // ================================================================== keyboard
@@ -467,7 +467,9 @@ public static class DesktopTools
         }
         else if (a.ContainsKey("x") && a.ContainsKey("y"))
         {
-            if (!d.LastObservation.ContainsKey(ctx.Caller.Id)) note = "No look yet: x,y were mapped onto the active window.";
+            // Rule: never click blind. x,y only mean something relative to a recent look at the screen.
+            if (LookGate(d.LastObservation.TryGetValue(ctx.Caller.Id, out var seen) ? seen.Time : null, DateTimeOffset.Now) is { } blind)
+                return ToolResult.Fail(blind);
             target = Map(ObservationRect(d, ctx.Caller.Id), a.Num("x"), a.Num("y"));
         }
         else if (action == "scroll")
@@ -665,6 +667,12 @@ public static class DesktopTools
                 var keys = sc.Value.keys;
                 if (IsForbiddenCombo(keys)) return ToolResult.Fail("That key combination is reserved for the user.");
                 d.Cursor?.Say(sc.Value.what);
+                if (handsOn && d.Cursor is not null && win?.Bounds is { IsEmpty: false } sb)
+                {
+                    d.Cursor.SetPace(Pace(s));
+                    await d.Cursor.MoveToAsync(sb.X + sb.Width / 2, sb.Y + sb.Height / 2, kct);
+                    d.Cursor.Pulse("click");
+                }
                 if (background && SingleKeys.Contains(keys.Trim()))
                     return await BackgroundKeysAsync(d, ctx, win!, () => Enumerable.Range(0, repeat).All(_ => d.Background!.PressKey(win!.Handle, keys.Trim())), $"{sc.Value.what} ({keys})",
                         () => input.PressKeys(keys, repeat));
@@ -796,8 +804,11 @@ public static class DesktopTools
             {
                 bool isUrl = Uri.TryCreate(name, UriKind.Absolute, out var u) && (u.Scheme is "http" or "https" or "mailto");
                 if (!isUrl && AppLink(name) is { } link) // spotify:search:avicii, ms-settings:display …
+                {
+                    if (d.Settings().HandsOn) await ShowOffAsync(d, ctx, "Opening " + link.Split(':')[0]);
                     return d.Apps!.OpenWithDefault(link) ? ToolResult.Success(new JsonObject { ["opened"] = link, ["note"] = "Look at the screen to continue (e.g. mouse text=… to press play)." })
                                                         : ToolResult.Fail("That app doesn't seem to be installed (Windows couldn't open its link).");
+                }
                 if (!isUrl && name.Contains('.') && !name.Contains('\\') && !name.Contains('/') && !name.Contains(' ') && !File.Exists(name))
                 { name = "https://" + name; isUrl = true; }  // "youtube.com"
                 if (!isUrl)
@@ -809,6 +820,9 @@ public static class DesktopTools
                         if (await ctx.RequireAsync("app", RiskLevel.High, $"Run {full}") is { } denied) return denied;
                     name = full;
                 }
+                if (isUrl && d.Settings().HandsOn && !name.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
+                    && await BrowseVisiblyAsync(d, ctx, name, "Going to " + Short(name)) is { } shownUrl) return shownUrl;
+                if (d.Settings().HandsOn) await ShowOffAsync(d, ctx, "Opening " + Short(Path.GetFileName(name.TrimEnd('\\', '/')) is { Length: > 0 } fn ? fn : name));
                 return d.Apps!.OpenWithDefault(name) ? ToolResult.Success(new JsonObject { ["opened"] = name }) : ToolResult.Fail("Windows couldn't open it.");
             }
             default:
@@ -822,6 +836,80 @@ public static class DesktopTools
                 return ok ? ToolResult.Success(new JsonObject { ["launched"] = msg, ["pid"] = pid }) : ToolResult.Fail(msg);
             }
         }
+    }
+
+    /// <summary>How old a look may be before x,y clicks need a fresh one.</summary>
+    internal static readonly TimeSpan LookFreshFor = TimeSpan.FromSeconds(45);
+
+    /// <summary>Null when a click at x,y is allowed; otherwise why not (no look, or the look is stale).</summary>
+    internal static string? LookGate(DateTimeOffset? lastLook, DateTimeOffset now) =>
+        lastLook is null ? "Look at the screen first (look), then click: x,y come from your last look. Or click by label with text=…"
+        : now - lastLook.Value > LookFreshFor ? "Your last look is old and the screen may have changed: look again first, then click (or use text=…)."
+        : null;
+
+    /// <summary>Turn "changed" into a plain verdict so Gruby can't claim a click worked when nothing happened.</summary>
+    internal static ToolResult Verdict(string action, ToolResult r)
+    {
+        if (!r.Ok || action is "move" or "hover" or "down" or "up") return r;
+        if (r.Data["changed"] is JsonValue v && v.TryGetValue<bool>(out var changed))
+            r.Data["verified"] = changed
+                ? "yes: the screen changed"
+                : "NO: nothing on screen changed, so it probably missed or did nothing. Don't tell the user it worked: look again and retry.";
+        return r;
+    }
+
+    private static string Short(string s) => s.Length > 40 ? s[..40] + "…" : s.Replace("https://", "").Replace("http://", "").TrimEnd('/');
+
+    internal static readonly string[] BrowserProcesses = { "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen", "librewolf" };
+
+    /// <summary>The browser window to work in: the front one if it's a browser, else the topmost open one (z-order), else null.</summary>
+    internal static WindowInfo? FindBrowser(IEnumerable<WindowInfo> windows)
+    {
+        var list = windows.Where(w => BrowserProcesses.Contains(w.ProcessName.ToLowerInvariant()) && !string.IsNullOrWhiteSpace(w.Title)).ToList();
+        return list.FirstOrDefault(w => w.IsForeground) ?? list.FirstOrDefault(w => !w.IsMinimized) ?? list.FirstOrDefault();
+    }
+
+    /// <summary>Hands-on: Gruby's cursor glides to the taskbar with a caption, so even instant actions are visible.</summary>
+    private static async Task ShowOffAsync(DesktopContext d, ToolContext ctx, string caption)
+    {
+        if (d.Cursor is null || d.Screen?.Monitors().FirstOrDefault(m => m.IsPrimary) is not { } mon) return;
+        d.Cursor.SetPace(Pace(d.Settings()));
+        d.Cursor.Say(caption);
+        await d.Cursor.MoveToAsync(mon.Bounds.X + mon.Bounds.Width / 2, mon.Bounds.Y + mon.Bounds.Height - 24, ctx.CancellationToken);
+        d.Cursor.Pulse("click");
+    }
+
+    /// <summary>Hands-on: open a site (or search) like a person: in the browser, new tab, type it into the address bar, Enter.
+    /// Null when there's no browser window to use (the caller opens it the quick way).</summary>
+    internal static async Task<ToolResult?> BrowseVisiblyAsync(DesktopContext d, ToolContext ctx, string addressBarText, string caption)
+    {
+        if (d.Input is null || d.Windows is null) return null;
+        var browser = FindBrowser(d.Windows.ListWindows());
+        if (browser is null) return null;
+        if (DesktopContext.IsBlocked(browser, d.Settings())) return null;
+        var ct = ctx.CancellationToken;
+        if (browser.IsMinimized) { d.Windows.SetState(browser.Handle, "restore"); await Task.Delay(250, ct); }
+        if (d.Cursor is not null)
+        {
+            d.Cursor.SetPace(Pace(d.Settings()));
+            d.Cursor.Say(caption);
+            var b = browser.Bounds;
+            await d.Cursor.MoveToAsync(b.X + (int)(b.Width * 0.35), b.Y + Math.Min(60, Math.Max(30, b.Height / 14)), ct); // the address bar
+            d.Cursor.Pulse("click");
+        }
+        var r = await RealInputAsync(d, ctx, browser, () =>
+        {
+            d.Input!.PressKeys("ctrl+t");
+            Thread.Sleep(400);
+            HandsOnInput.Type(d.Input, addressBarText, ct, d.UserBusy);
+            Thread.Sleep(250);
+            d.Input.PressKeys("enter");
+        }, null, "opened in a new tab", restoreFocus: false);
+        d.Cursor?.Say(null);
+        if (!r.Ok) return null;
+        r.Data["how"] = "typed into the browser (hands-on)";
+        r.Data["browser"] = browser.ProcessName;
+        return r;
     }
 
     internal static double Pace(GrubySettings s) => Math.Clamp(s.HandsOnPace <= 0 ? 2.2 : s.HandsOnPace, 1, 4);

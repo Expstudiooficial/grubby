@@ -25,6 +25,10 @@ public sealed class TrayIcon : IDisposable
             Update();
         });
         menu.Items.Add(_mute);
+        var handsOn = new WinForms.ToolStripMenuItem("Hands-on mode (watch Gruby work)") { CheckOnClick = true, Checked = host.Settings.Current.HandsOn };
+        handsOn.CheckedChanged += (_, _) => { if (host.Settings.Current.HandsOn != handsOn.Checked) host.Settings.Update(x => x.HandsOn = handsOn.Checked); };
+        menu.Opening += (_, _) => handsOn.Checked = host.Settings.Current.HandsOn;
+        menu.Items.Add(handsOn);
         menu.Items.Add("Show overlay", null, (_, _) => showOverlay());
         menu.Items.Add("Open Gruby (chat, settings…)", null, (_, _) => openDashboard());
         menu.Items.Add(new WinForms.ToolStripSeparator());
