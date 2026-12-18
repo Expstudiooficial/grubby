@@ -259,14 +259,27 @@ public sealed class CascadeTransport : ILiveTransport
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(life);
             lock (_lock) { _turnCts = cts; _turnActive = true; }
             try { await RunTurnAsync(input, cts.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { } // barge-in or shutdown
-            catch (Exception ex)
-            {
-                Log.Error("cascade", "Turn failed", ex);
-                EmitTurnComplete();
-            }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested) { } // barge-in or shutdown
+            catch (OperationCanceledException ex) { await FailTurnAsync("the brain took too long to answer", ex).ConfigureAwait(false); } // HTTP timeout
+            catch (Exception ex) { await FailTurnAsync(ex is GeminiApiException g ? $"{g.StatusCode} {g.Message}" : ex.Message, ex).ConfigureAwait(false); }
             finally { lock (_lock) { _turnCts = null; _turnActive = false; } }
         }
+    }
+
+    /// <summary>A turn died: never leave the user in silence. Say so out loud (offline voice if needed) and end the turn.</summary>
+    private async Task FailTurnAsync(string why, Exception ex)
+    {
+        Log.Error("cascade", "Turn failed: " + why, ex);
+        _o.Notice?.Invoke("🧠 No answer: " + why);
+        if (_life.IsCancellationRequested) return;
+        try
+        {
+            var speech = new Speaker(this, _life.Token);
+            speech.Add("Sorry, my brain didn't answer that time. Say it again?");
+            await speech.DrainAsync().ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is OperationCanceledException or GeminiApiException or IOException) { }
+        EmitTurnComplete();
     }
 
     /// <summary>One user turn: their words (+ screen) in, as many model/tool rounds as needed, spoken answer out.</summary>
@@ -689,8 +702,8 @@ internal static class SentenceSplitter
 public sealed class UtteranceSegmenter
 {
     public int SilenceMs { get; set; } = 700;
-    public int StartMs { get; set; } = 120;
-    public int MinSpeechMs { get; set; } = 250;
+    public int StartMs { get; set; } = 60;
+    public int MinSpeechMs { get; set; } = 120;
     public int PreRollMs { get; set; } = 300;
     public int MaxMs { get; set; } = 60_000;
     public float MinLevel { get; set; } = 0.012f;

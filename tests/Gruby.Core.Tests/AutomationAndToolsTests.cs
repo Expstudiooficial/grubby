@@ -1570,6 +1570,30 @@ public class HydrogenCascadeTests
     }
 
     [Fact]
+    public async Task A_failed_turn_is_said_out_loud_instead_of_silence()
+    {
+        var b = new FakeBackend { Fail = _ => new System.Net.Http.HttpRequestException("network down") };
+        var (t, got) = await Start(b, Ladder());
+        await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.Text("hello").ToJsonString(), default);
+        await ReadUntil(t, m => m.Contains("turnComplete"), got);
+        Assert.Contains(got, m => m.Contains("outputTranscription") && m.Contains("Sorry"));
+        Assert.Contains(got, m => m.Contains("turnComplete"));
+        Assert.True(b.Spoken > 0); // actually spoken, not just shown
+        await t.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task A_timed_out_request_is_said_out_loud_too()
+    {
+        var b = new FakeBackend { Fail = _ => new TaskCanceledException("HttpClient timeout") };
+        var (t, got) = await Start(b, Ladder());
+        await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.Text("hello").ToJsonString(), default);
+        await ReadUntil(t, m => m.Contains("turnComplete"), got);
+        Assert.Contains(got, m => m.Contains("Sorry"));
+        await t.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Answers_speaks_calls_tools_and_keeps_thought_signatures()
     {
         var b = new FakeBackend();
