@@ -741,8 +741,8 @@ public sealed class GrubyBrain : IAsyncDisposable
     /// model repeating itself (e.g. after a reconnect), and would type twice / click twice.</summary>
     private static readonly HashSet<string> SideEffectTools = new(StringComparer.Ordinal)
     {
-        "mouse", "keyboard", "element", "window", "app", "system", "pc_control", "automation", "delegate_task", "notes", "remember",
-        "update_task", "cancel_task", "write_file", "edit_file", "terminal",
+        "mouse", "keyboard", "element", "window", "app", "system", "pc_control", "automation", "notes", "remember",
+        "write_file", "edit_file", "terminal", "model_3d",
     };
     private readonly Dictionary<string, (DateTimeOffset at, JsonObject result)> _recentCalls = new();
 

@@ -34,7 +34,7 @@ public enum AutomationActionKind
 {
     /// <summary>Gruby says / shows <see cref="AutomationAction.Text"/> (spoken if he's listening, otherwise a notification).</summary>
     Say,
-    /// <summary>A subagent (the worker model) carries out <see cref="AutomationAction.Text"/> as instructions.</summary>
+    /// <summary>Gruby himself carries out <see cref="AutomationAction.Text"/> as a job ("do"). The old name is kept so saved automations load.</summary>
     Subagent,
     /// <summary>Open an app, file, folder or URL (<see cref="AutomationAction.Target"/>).</summary>
     Open,
@@ -81,7 +81,7 @@ public sealed class Automation
     [JsonIgnore] public string ActionText => Action.Kind switch
     {
         AutomationActionKind.Say => $"say “{Action.Text}”",
-        AutomationActionKind.Subagent => $"subagent: {Action.Text}",
+        AutomationActionKind.Subagent => $"do: {Action.Text}",
         AutomationActionKind.Open => $"open {Action.Target}",
         AutomationActionKind.Wake => $"wake Gruby: {Action.Text}",
         _ => Action.Kind.ToString(),

@@ -27,7 +27,7 @@ public static partial class DesktopTools
                 "hold = hold keys (e.g. \"w\", \"w+d\", \"space\") for `seconds`, optionally aiming (box or x,y) and holding fire " +
                 "(for platformers/driving/any game: several hold calls in a row make real moves). aim = move the mouse to box/x,y " +
                 "and click (`clicks`) or hold fire for `seconds`. stop = stop autoplay. For turn-based games (chess, cards) use " +
-                "look + board + mouse instead (best: delegate the whole game to a subagent); chess_move gives a strong chess move.",
+                "look (marks) + board + mouse instead; chess_move gives a strong chess move.",
             Parameters = Schema.Object()
                 .Str("action", "autoplay|hold|aim|stop|status", required: true, enumValues: new[] { "autoplay", "hold", "aim", "stop", "status" })
                 .Str("keys", "For hold: keys held together, e.g. w | w+d | space | left").Num("seconds", "How long (0.1-10).", min: 0.1, max: 10)

@@ -129,9 +129,7 @@ public sealed class GrubyHost : IAsyncDisposable
         Tools.Register(TerminalTool.Create(() => paths.DefaultWorkspace, () => Settings.Current.AllowTerminal));
         Tools.Register(WebTools.FetchUrl(_http, () => Settings.Current.AllowNetworkFetch));
         Tools.RegisterAll(MemoryTools.Create(Memory, () => Settings.Current));
-        Tools.RegisterAll(TaskTools.Create(Tasks, () => Settings.Current, () => paths.DefaultWorkspace,
-            chatId: () => Brain?.ConversationId,
-            chatHistory: () => Brain is null ? null : Memory.BuildChatContext(Brain.ConversationId, 16, 8_000)));
+        // Subagents are gone: Gruby (Hydrogen) does every job himself, on screen, so the user sees it all.
         Automations = new AutomationManager(Path.Combine(paths.RoamingDir, "automations.json"))
         {
             Foreground = () => platform.Windows?.Foreground() is { } w ? $"{w.Title} | {w.ProcessName}" : null,
@@ -158,7 +156,7 @@ public sealed class GrubyHost : IAsyncDisposable
         try { CustomTools.WriteExample(); } catch (IOException) { }
         Tools.Register(CustomToolsTool.Create(new CustomToolsTool.Deps { Store = CustomTools, Desktop = Desktop, Http = _http, Settings = () => Settings.Current }));
         Tools.Register(DesktopTools.DateTimeTool());
-        Tools.RegisterAll(WorkerAgent.ControlTools());
+        Tools.Register(Model3DTool.Create(new Model3DTool.Deps { OutputDir = () => Path.Combine(paths.DefaultWorkspace, "3D") }));
 
         if (platform.UserActivity is not null) platform.UserActivity.UserInput += Lease.OnUserInput;
         KillSwitch.Triggered += () => Permissions.ClearGrants();
@@ -282,12 +280,10 @@ public sealed class GrubyHost : IAsyncDisposable
             case AutomationActionKind.Wake:
                 Brain.DeliverEvent($"[GRUBY SYSTEM EVENT] Automation “{a.Name}” ({a.TriggerText}) woke you. Do this now: {text}", wake: true);
                 break;
-            case AutomationActionKind.Subagent:
-                var t = Tasks.Create("⏰ " + a.Name, text, $"Started by the automation “{a.Name}” ({a.TriggerText}), not by a live request. " +
-                    "Work quietly; finish with a short summary the user can read later.",
-                    Paths.DefaultWorkspace, TaskPriority.Normal, needsDesktop: false, 0,
-                    chatId: Brain.ConversationId, origin: "automation");
-                Brain.Notify($"⏰ {a.Name}: subagent {t.Id} started", NoticeKind.Info);
+            case AutomationActionKind.Subagent: // "do": Gruby does the job himself (subagents were removed)
+                Brain.Notify($"⏰ {a.Name}: on it", NoticeKind.Info);
+                Brain.DeliverEvent($"[GRUBY SYSTEM EVENT] Automation “{a.Name}” ({a.TriggerText}) fired, not a live request. Do this job now, " +
+                    $"quietly and fully, verify it, then tell the user in one or two sentences what you did: {text}", wake: true);
                 break;
             case AutomationActionKind.Open:
                 var target = Environment.ExpandEnvironmentVariables(a.Action.Target ?? "");
@@ -321,7 +317,6 @@ public sealed class GrubyHost : IAsyncDisposable
     /// <param name="windowsStartup">Gruby was launched in the background by Windows autostart.</param>
     public void Start(bool windowsStartup = false)
     {
-        Tasks.Start(ctx => Worker.RunAsync(ctx));
         Brain.StartBackground();
         Automations.Start();
         _ = Task.Run(async () => { await Task.Delay(TimeSpan.FromSeconds(8)); Automations.OnGrubyStarted(windowsStartup); });

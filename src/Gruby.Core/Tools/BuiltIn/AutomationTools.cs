@@ -7,7 +7,7 @@ namespace Gruby.Core.Tools.BuiltIn;
 public static class AutomationTools
 {
     private static readonly string[] Triggers = { "in_minutes", "at", "every", "daily", "windows_startup", "gruby_start", "app_opened", "window_opened", "idle", "return", "file_changed" };
-    private static readonly string[] Actions = { "say", "subagent", "open", "wake" };
+    private static readonly string[] Actions = { "say", "do", "open", "wake" };
 
     public static ToolDefinition Create(AutomationManager mgr, Func<DateTimeOffset>? now = null)
     {
@@ -19,10 +19,10 @@ public static class AutomationTools
                 "Reminders, timers and automations that run later or on events. action: create | list | delete | enable | disable | run_now.\n" +
                 "create: trigger = in_minutes (minutes) | at (\"HH:mm\" or ISO date-time) | every (minutes) | daily (time_of_day HH:mm, days e.g. \"mon,wed\") | " +
                 "windows_startup | gruby_start | app_opened | window_opened (match = window title/app) | idle / return (idle_minutes) | file_changed (path, match e.g. *.pdf).\n" +
-                "do = say (text: reminder you'll speak or notify) | subagent (text: instructions a background subagent carries out) | " +
+                "do = say (text: reminder you'll speak or notify) | do (text: a job you carry out yourself when it fires, then report briefly) | " +
                 "open (target: app/file/URL) | wake (text: a prompt that wakes you to talk to the user).\n" +
                 "Examples: \"remind me in 10 min to stretch\" → trigger=in_minutes, minutes=10, do=say, text=\"Stretch time!\"; " +
-                "\"every morning summarize my downloads\" → trigger=daily, time_of_day=09:00, do=subagent.",
+                "\"every morning summarize my downloads\" → trigger=daily, time_of_day=09:00, do=do.",
             Parameters = Schema.Object()
                 .Str("action", "create|list|delete|enable|disable|run_now", required: true, enumValues: new[] { "create", "list", "delete", "enable", "disable", "run_now" })
                 .Str("id", "Automation id (a1, a2…) for delete/enable/disable/run_now.")
@@ -36,7 +36,7 @@ public static class AutomationTools
                 .Str("path", "file_changed: folder.")
                 .Int("idle_minutes", "idle/return.", min: 1, max: 1440)
                 .Str("do", string.Join("|", Actions), enumValues: Actions)
-                .Str("text", "What to say, or the subagent's instructions, or the wake prompt.")
+                .Str("text", "What to say, or the job's instructions, or the wake prompt.")
                 .Str("target", "For do=open.")
                 .Build(),
             Handler = (a, ctx) =>
@@ -111,7 +111,7 @@ public static class AutomationTools
         {
             Kind = a.Str("do", "say") switch
             {
-                "subagent" => AutomationActionKind.Subagent,
+                "do" or "subagent" => AutomationActionKind.Subagent, // "subagent" = old name, kept for saved automations
                 "open" => AutomationActionKind.Open,
                 "wake" => AutomationActionKind.Wake,
                 _ => AutomationActionKind.Say,

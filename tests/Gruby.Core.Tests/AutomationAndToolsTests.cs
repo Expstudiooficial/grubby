@@ -401,6 +401,16 @@ public class HandsOnTests
         s.HandsOn = true;
         Assert.Contains("HANDS-ON", Gruby.Core.Persona.GrubyPersona.BuildSystemInstruction(s, "", null, DateTimeOffset.Now));
     }
+
+    [Fact]
+    public void Persona_has_no_subagents_and_teaches_numbered_marks()
+    {
+        var text = Gruby.Core.Persona.GrubyPersona.BuildSystemInstruction(new Gruby.Core.Config.GrubySettings(), "", null, DateTimeOffset.Now);
+        Assert.DoesNotContain("delegate_task", text);
+        Assert.DoesNotContain("subagent", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("update_task", text);
+        Assert.Contains("mouse(mark=N)", text);
+    }
 }
 
 public class WorkTogetherTests

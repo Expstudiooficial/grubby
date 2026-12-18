@@ -177,9 +177,9 @@
           <TabItem x:Name="TasksTab" Header="Automations">
             <Grid Margin="28,14,28,22">
               <Grid.RowDefinitions>
-                <RowDefinition Height="1.05*"/>
-                <RowDefinition Height="14"/>
-                <RowDefinition Height="1*"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="0"/>
+                <RowDefinition Height="0"/>
               </Grid.RowDefinitions>
 
               <!-- automations: things Gruby (or you) set to happen later or on an event -->
@@ -199,7 +199,7 @@
                       <ComboBox x:Name="AutoTrigger" DockPanel.Dock="Left" Width="190" Margin="0,0,6,0" SelectionChanged="AutoTrigger_SelectionChanged"/>
                       <TextBox x:Name="AutoValue" DockPanel.Dock="Left" Width="110" Margin="0,0,6,0" VerticalContentAlignment="Center"/>
                       <ComboBox x:Name="AutoAction" DockPanel.Dock="Left" Width="150" Margin="0,0,6,0"/>
-                      <TextBox x:Name="AutoText" VerticalContentAlignment="Center" ToolTip="What Gruby says / what the subagent does / what to open"/>
+                      <TextBox x:Name="AutoText" VerticalContentAlignment="Center" ToolTip="What Gruby says / what Gruby does when it fires / what to open"/>
                     </DockPanel>
                   </Border>
                   <TextBlock x:Name="AutoStatus" DockPanel.Dock="Bottom" Style="{StaticResource Hint}" Margin="2,6,0,0"/>
@@ -227,8 +227,8 @@
                 </DockPanel>
               </Border>
 
-              <!-- subagent runs (they also appear inside the chat) -->
-              <Grid Grid.Row="2">
+              <!-- old subagent runs (subagents were removed; kept hidden so old history doesn't break anything) -->
+              <Grid Grid.Row="2" Visibility="Collapsed">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="1*"/>
                 <ColumnDefinition Width="16"/>

@@ -306,9 +306,15 @@ public partial class DashboardWindow : Window
         ("When I come back (min away)", "return", "10"),
         ("When a file changes", "file_changed", @"C:\path"),
     };
+    /// <summary>A few of the Kokoro v1.0 speakers (ids from the sherpa-onnx voice list).</summary>
+    private static readonly (string name, int id)[] NeuralVoices =
+    {
+        ("Puck (male, US)", 18), ("Michael (male, US)", 16), ("Adam (male, US)", 11), ("Fenrir (male, US)", 14), ("Onyx (male, US)", 17),
+        ("George (male, UK)", 26), ("Heart (female, US)", 3), ("Bella (female, US)", 2), ("Nova (female, US)", 7), ("Emma (female, UK)", 21),
+    };
     private static readonly (string Label, string Do)[] ActionChoices =
     {
-        ("Gruby says / reminds", "say"), ("Run a subagent", "subagent"), ("Open app / file / URL", "open"), ("Wake Gruby to talk", "wake"),
+        ("Gruby says / reminds", "say"), ("Gruby does a job", "do"), ("Open app / file / URL", "open"), ("Wake Gruby to talk", "wake"),
     };
 
     private void InitAutomationForm()
@@ -553,18 +559,22 @@ public partial class DashboardWindow : Window
         Check(p, "Start Gruby automatically when Windows starts (quietly in the background, listening for “Hey Gruby”)", e.StartWithWindows, v => e.StartWithWindows = v);
         Hint(p, "Things that should happen at startup (a morning briefing, opening apps…) go on the Automations page.");
 
-        p = Section("Subagents");
-        Hint(p, "When something is harder than a quick action, Gruby spins up a subagent inside the chat. It gets the recent conversation and a " +
-                "working note from Gruby. Default: the newest Flash-Lite. You can type any model your key has (part of the name works, e.g. “hydrogen”).");
-        var candidates = Gruby.Core.Gemini.ModelCatalog.WorkerCandidates(_host.AvailableModels);
-        Combo(p, "Subagent model", new[] { "auto" }.Concat(candidates).ToArray(), e.WorkerModel, v => e.WorkerModel = v, editable: true);
-        Hint(p, _host.AvailableModels.Count == 0
-            ? "Model list not loaded yet (needs a working key). “auto” = Flash-Lite latest."
-            : $"Right now subagents use: {_host.ResolveWorkerModel()}" + (e.WorkerModel != "auto" && Gruby.Core.Gemini.ModelCatalog.Match(_host.AvailableModels, e.WorkerModel) is null
-                ? $"  (nothing matching “{e.WorkerModel}” on this key, so Flash-Lite is used)" : ""));
+        p = Section("Brain & voice");
+        Hint(p, "Gruby thinks with Gemini 4 Hydrogen and watches your screen with every turn. If a model runs out of free quota he " +
+                "steps down to the next one in the list, and Gemini Live is the last resort. Same key, no extra cost.");
+        Combo(p, "Engine", new[] { "Cascade", "Live" }, e.Brain.ToString(), v => e.Brain = v == "Live" ? Gruby.Core.Config.BrainMode.Live : Gruby.Core.Config.BrainMode.Cascade);
+        Text(p, "Brain models, best first (comma separated)", string.Join(", ", e.BrainModels), v => e.BrainModels = v.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToList());
+        Combo(p, "Thinking (low = fastest replies)", new[] { "low", "medium", "high" }, e.BrainThinking, v => e.BrainThinking = v);
+        Hint(p, _host.ActiveBrainModel is { } active ? $"Right now Gruby thinks with: {active}" : "The brain starts when you talk to Gruby.");
+        Check(p, "Speak with the Gemini voice (off = always the offline voice, no voice quota used)", e.CloudVoice, v => e.CloudVoice = v);
+        Check(p, "Download the offline neural voice in the background (about 130 MB, once)", e.NeuralVoiceAutoInstall, v => e.NeuralVoiceAutoInstall = v);
+        Combo(p, "Offline voice", NeuralVoices.Select(x => x.name).ToArray(), NeuralVoices.FirstOrDefault(x => x.id == e.NeuralVoiceSpeaker).name ?? "Puck (male, US)",
+            v => e.NeuralVoiceSpeaker = NeuralVoices.FirstOrDefault(x => x.name == v).id);
+        Slider(p, "Offline voice speed", 0.6, 1.6, e.NeuralVoiceSpeed, v => e.NeuralVoiceSpeed = (float)Math.Round(v, 2));
 
-        p = Section("Brains");
-        Hint(p, $"Gruby's voice runs on {_host.ResolvedLiveModel ?? e.LiveModel}, which is built for fast conversation. For hard questions " +
+        p = Section("Thinking hard");
+        var candidates = Gruby.Core.Gemini.ModelCatalog.WorkerCandidates(_host.AvailableModels);
+        Hint(p, $"Gemini Live (the last-resort engine) is {_host.ResolvedLiveModel ?? e.LiveModel}. For hard questions " +
                 "(math, code, plans, “why” questions) he can ask a stronger reasoning model first. Each use is one extra request on your key.");
         Check(p, "Let Gruby think hard on tricky questions (smarter answers, a second or two slower)", e.ThinkHard, v => e.ThinkHard = v);
         Slider(p, "…longest he may think (seconds)", 8, 60, e.ThinkMaxSeconds, v => e.ThinkMaxSeconds = (int)Math.Round(v));
@@ -664,8 +674,6 @@ public partial class DashboardWindow : Window
         Number(p, "Live model tokens/minute (free tier: 65,000)", e.LiveTokensPerMinute, v => e.LiveTokensPerMinute = v);
         Number(p, "Worker tokens/minute (0 = only obey server limits)", e.WorkerTokensPerMinute, v => e.WorkerTokensPerMinute = v);
         Number(p, "Live context before compression (tokens)", e.LiveContextTriggerTokens, v => e.LiveContextTriggerTokens = v);
-        Number(p, "Max parallel background tasks", e.MaxConcurrentTasks, v => e.MaxConcurrentTasks = v);
-        Number(p, "Subagent step limit (0 = no limit)", e.MaxStepsPerTask, v => e.MaxStepsPerTask = v);
         SettingsStatus.Text = "";
     }
 
