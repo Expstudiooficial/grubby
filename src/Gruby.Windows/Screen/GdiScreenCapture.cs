@@ -99,6 +99,58 @@ public sealed class GdiScreenCapture : IScreenCapture
         finally { scaled?.Dispose(); }
     }
 
+    // ------------------------------------------------------------------ numbered marks ("set of marks")
+
+    private static readonly Color[] MarkColors =
+    {
+        Color.FromArgb(230, 25, 75), Color.FromArgb(0, 130, 200), Color.FromArgb(60, 160, 60), Color.FromArgb(245, 130, 48),
+        Color.FromArgb(145, 30, 180), Color.FromArgb(0, 150, 150), Color.FromArgb(200, 40, 160), Color.FromArgb(120, 90, 30),
+    };
+
+    public byte[]? DrawMarks(CapturedImage img, IReadOnlyList<Gruby.Core.Imaging.ScreenMark> marks, int jpegQuality)
+    {
+        try
+        {
+            using var ms = new MemoryStream(img.Jpeg);
+            using var src = new Bitmap(ms);
+            using var bmp = new Bitmap(src.Width, src.Height, PixelFormat.Format24bppRgb);
+            double sx = (double)img.Width / Math.Max(1, img.SourceRect.Width), sy = (double)img.Height / Math.Max(1, img.SourceRect.Height);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.DrawImage(src, 0, 0, src.Width, src.Height);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                float fontPx = Math.Clamp(img.Width / 95f, 10f, 15f);
+                using var font = new Font("Segoe UI", fontPx, FontStyle.Bold, GraphicsUnit.Pixel);
+                var taken = new List<RectangleF>();
+                foreach (var m in marks)
+                {
+                    var c = MarkColors[(m.Number - 1) % MarkColors.Length];
+                    var r = new RectangleF((float)((m.Box.X - img.SourceRect.X) * sx), (float)((m.Box.Y - img.SourceRect.Y) * sy),
+                                           Math.Max(3f, (float)(m.Box.Width * sx)), Math.Max(3f, (float)(m.Box.Height * sy)));
+                    using (var pen = new Pen(Color.FromArgb(210, c), 1.6f)) g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height);
+                    var text = m.Number.ToString();
+                    var size = g.MeasureString(text, font);
+                    float tw = size.Width - 2, th = fontPx + 3;
+                    // the tag sits just above the box's top-left corner; inside it if there's no room; nudged so tags don't cover each other
+                    var tag = new RectangleF(r.X, r.Y - th, tw, th);
+                    if (tag.Y < 0) tag.Y = r.Y;
+                    for (int i = 0; i < 4 && taken.Any(t => t.IntersectsWith(tag)); i++) tag.X += tw + 1;
+                    if (tag.Right > bmp.Width) tag.X = Math.Max(0, bmp.Width - tw);
+                    taken.Add(tag);
+                    using (var bg = new SolidBrush(c)) g.FillRectangle(bg, tag);
+                    g.DrawString(text, font, Brushes.White, tag.X - 1, tag.Y + 0.5f);
+                }
+            }
+            return EncodeJpeg(bmp, Math.Max(jpegQuality, 75));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("capture", "Couldn't draw marks: " + ex.Message);
+            return null;
+        }
+    }
+
     // ------------------------------------------------------------------ windows behind other windows
 
     [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);

@@ -10,6 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Gruby.Core\Gruby.Core.csproj" />
+    <ProjectReference Include="..\..\src\Gruby.Voice\Gruby.Voice.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

@@ -48,6 +48,28 @@ public sealed class GrubySettings
     // --- Models ---------------------------------------------------------------------------
     /// <summary>Live (conversational) model. Verified available on 2026-12-16: models/gemini-4-live.</summary>
     public string LiveModel { get; set; } = "gemini-4-live";
+    /// <summary>
+    /// Who runs the conversation. Cascade (default): the brain is a regular Gemini model (Hydrogen first) with Gruby doing
+    /// listening, turn-taking, interruptions, screen frames and the voice himself; falls down <see cref="BrainModels"/>
+    /// when one runs out of quota, and to Gemini Live (<see cref="LiveModel"/>) as the last resort. Live: Gemini Live only.
+    /// </summary>
+    public BrainMode Brain { get; set; } = BrainMode.Cascade;
+    /// <summary>Brain models in order of preference (verified in Google's model docs on 2026-12-18).</summary>
+    public List<string> BrainModels { get; set; } = new() { "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite" };
+    /// <summary>How hard the brain thinks before answering: low (fastest replies), medium, high.</summary>
+    public string BrainThinking { get; set; } = "low";
+    /// <summary>Gruby's voice in Cascade mode: a Gemini TTS model using the same prebuilt voices as Live (<see cref="Voice"/>).
+    /// When it's out of quota, the Windows voice speaks instead.</summary>
+    public string SpeechModel { get; set; } = "gemini-3.8-flash-lite-tts";
+    /// <summary>Speak with the Gemini voice (true) or always with the offline voice (false: no voice quota used at all).</summary>
+    public bool CloudVoice { get; set; } = true;
+    /// <summary>Offline neural voice (Kokoro, Apache-2.0) used when the cloud voice is off or resting.
+    /// Speaker id in the Kokoro v1.0 voice list (18 = am_puck). Slovak text uses the Piper sk_SK voice.</summary>
+    public int NeuralVoiceSpeaker { get; set; } = 18;
+    /// <summary>Offline voice speed, 0.6 - 1.6.</summary>
+    public float NeuralVoiceSpeed { get; set; } = 1.0f;
+    /// <summary>Download the offline voice (about 130 MB, once) in the background when Gruby starts.</summary>
+    public bool NeuralVoiceAutoInstall { get; set; } = true;
     /// <summary>"auto" picks the newest available Flash-Lite text model from the models list.</summary>
     public string WorkerModel { get; set; } = "auto";
     /// <summary>Used for cheap internal jobs (session summaries). "auto" = same as worker.</summary>
@@ -226,8 +248,16 @@ public sealed class GrubySettings
         if (string.IsNullOrWhiteSpace(WorkerModel)) WorkerModel = "auto";
         if (string.IsNullOrWhiteSpace(SmartModel)) SmartModel = "auto";
         if (string.IsNullOrWhiteSpace(Voice)) Voice = "Puck";
+        BrainModels = (BrainModels ?? new()).Where(m => !string.IsNullOrWhiteSpace(m)).Select(m => m.Trim()).Distinct().ToList();
+        if (BrainModels.Count == 0) BrainModels = new() { "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite" };
+        if (BrainThinking is not ("low" or "medium" or "high")) BrainThinking = "low";
+        if (string.IsNullOrWhiteSpace(SpeechModel)) SpeechModel = "gemini-3.8-flash-lite-tts";
+        if (NeuralVoiceSpeaker is < 0 or > 53) NeuralVoiceSpeaker = 18;
+        if (float.IsNaN(NeuralVoiceSpeed) || NeuralVoiceSpeed < 0.6f || NeuralVoiceSpeed > 1.6f) NeuralVoiceSpeed = 1.0f;
     }
 }
+
+public enum BrainMode { Cascade, Live }
 
 public sealed class SettingsStore
 {

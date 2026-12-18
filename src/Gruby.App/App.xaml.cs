@@ -28,6 +28,7 @@ public partial class App : System.Windows.Application
     private Mutex? _mutex;
     private EventWaitHandle? _showEvent;
     private GrubyHost? _host;
+    private Gruby.Voice.SherpaNeuralVoice? _neural;
     private TrayIcon? _tray;
     private OverlayWindow? _overlay;
     private DashboardWindow? _dashboard;
@@ -62,6 +63,12 @@ public partial class App : System.Windows.Application
         _activity = new UserActivityMonitor();
         var broker = new WpfConfirmationBroker(Dispatcher);
 
+        var neural = new Gruby.Voice.SherpaNeuralVoice(Path.Combine(paths.LocalDir, "voices"), new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(30) },
+            speaker: () => _host?.Settings.Current.NeuralVoiceSpeaker ?? 18,
+            speed: () => _host?.Settings.Current.NeuralVoiceSpeed ?? 1f,
+            notice: m => _host?.Brain.Notify(m),
+            autoInstall: () => _host?.Settings.Current.NeuralVoiceAutoInstall ?? false);
+        _neural = neural;
         _host = new GrubyHost(paths, new PlatformServices
         {
             SecretStore = new DpapiSecretStore(Path.Combine(paths.LocalDir, "secrets")),
@@ -78,10 +85,14 @@ public partial class App : System.Windows.Application
             Background = new BackgroundInput(), Extras = new Gruby.Windows.SystemControl.PcExtras(),
             Cursor = new GhostCursor(Dispatcher),
             SingingVoice = new SapiVoiceRenderer(), SoundPlayer = new NAudioSoundPlayer(),
+            NeuralVoice = neural,
             EmbeddedApiKey = EmbeddedKey.Get,
         });
         var host = _host;
         Theme.Apply(host.Settings.Current.Theme);
+        // Fetch the offline neural voice once, in the background, so it's ready before it's needed.
+        if (host.Settings.Current.NeuralVoiceAutoInstall && host.Settings.Current.Brain == Gruby.Core.Config.BrainMode.Cascade)
+            _ = Task.Delay(TimeSpan.FromSeconds(20)).ContinueWith(_ => neural.InstallAsync(Gruby.Voice.VoicePack.Kokoro, CancellationToken.None), TaskScheduler.Default);
 
         // Desktop control safety: watch real user input only while Gruby holds the mouse/keyboard.
         host.Lease.OwnerChanged += owner => { if (owner is null) _activity.Disable(); else _activity.Enable(); };
@@ -177,6 +188,7 @@ public partial class App : System.Windows.Application
             _activity?.Dispose();
             _tray?.Dispose();
             if (_host is not null) await _host.DisposeAsync();
+            _neural?.Dispose();
         }
         catch (Exception ex) { Log.Error("app", "Shutdown error", ex); }
         Shutdown();

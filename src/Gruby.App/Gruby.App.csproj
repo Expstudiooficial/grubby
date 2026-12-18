@@ -31,6 +31,7 @@
   <ItemGroup>
     <ProjectReference Include="../Gruby.Core/Gruby.Core.csproj" />
     <ProjectReference Include="../Gruby.Windows/Gruby.Windows.csproj" />
+    <ProjectReference Include="../Gruby.Voice/Gruby.Voice.csproj" />
   </ItemGroup>
 
   <!--

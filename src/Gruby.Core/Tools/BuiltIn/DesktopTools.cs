@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json.Nodes;
 using Gruby.Core.Config;
+using Gruby.Core.Diagnostics;
 using Gruby.Core.Desktop;
 using Gruby.Core.Gemini.Live;
 using Gruby.Core.Imaging;
@@ -49,6 +50,9 @@ public sealed class DesktopContext
         if (look is not null && (video is null || DateTimeOffset.Now - look.Time < TimeSpan.FromSeconds(10) || look.Time >= video.Time)) return look;
         return video ?? look;
     }
+    /// <summary>The numbered marks from the caller's latest look(mode=marks): mouse(mark=N) clicks exactly there.</summary>
+    internal sealed record MarkSet(DateTimeOffset Time, long Window, ScreenRect Area, ScreenRect WindowBounds, Dictionary<int, Gruby.Core.Imaging.ScreenMark> Marks);
+    internal readonly ConcurrentDictionary<string, MarkSet> LastMarks = new();
     /// <summary>Element id → screen bounds from the caller's latest look(mode=elements).</summary>
     internal readonly ConcurrentDictionary<string, Dictionary<int, ScreenRect>> LastElements = new();
     /// <summary>A board/grid on screen (chess, checkers, minesweeper…) so moves can target cells like "e4".</summary>
@@ -109,10 +113,11 @@ public static partial class DesktopTools
         {
             Name = "look",
             Description =
-                "See the PC. mode: image (screenshot; zoom with x1,y1,x2,y2), elements (clickable UI list with ids, cheap), " +
-                "text (OCR of the window, cheap), windows, monitors. Prefer elements/text; use image when layout/visuals matter.",
+                "See the PC. mode: marks (DEFAULT: screenshot with a numbered box on every button, link, field, toggle, tab, icon " +
+                "and label, plus the list; then click with mouse(mark=N): exact, never misses), image (plain screenshot; zoom with " +
+                "x1,y1,x2,y2), elements (clickable UI list, text only, cheap), text (OCR of the window), windows, monitors.",
             Parameters = Schema.Object()
-                .Str("mode", "image|elements|text|windows|monitors", enumValues: new[] { "image", "elements", "text", "windows", "monitors" })
+                .Str("mode", "marks (default)|image|elements|text|windows|monitors", enumValues: new[] { "marks", "image", "elements", "text", "windows", "monitors" })
                 .Str("target", "window (default)|screen|all_screens", enumValues: new[] { "window", "screen", "all_screens" })
                 .Int("monitor", "Monitor index for target=screen.", min: 0, max: 16)
                 .Num("x1", "Zoom box", min: 0, max: 1000).Num("y1", "Zoom box", min: 0, max: 1000)
@@ -121,8 +126,9 @@ public static partial class DesktopTools
                 .Str("window", "Work in this window (title/app text or handle), even if it's behind the user's; later mouse/keyboard go there in the background.").Build(),
             Timeout = TimeSpan.FromSeconds(20),
             IsEnabled = screenOn,
-            Handler = (a, ctx) => a.Str("mode", "image") switch
+            Handler = (a, ctx) => a.Str("mode", "marks") switch
             {
+                "marks" => LookMarks(d, a, ctx),
                 "elements" => LookElements(d, a, ctx),
                 "text" => LookText(d, a, ctx),
                 "windows" => Task.FromResult(ListWindows(d)),
@@ -137,7 +143,7 @@ public static partial class DesktopTools
             Name = "mouse",
             Description =
                 "Mouse (works in the background: the user keeps their own pointer). action: click (default)|double_click|right_click|middle_click|" +
-                "move|drag|scroll|down|up. Target with text (the visible label, e.g. text='Sign in': most precise, finds the real control) " +
+                "move|drag|scroll|down|up. Target with mark (a number from look: exact, best), or text (the visible label, e.g. text='Sign in') " +
                 "or element_id or cell (a board square like e4, after board(set)) or x,y (" + XY + "). Without a target: scroll = the window you're working in. " +
                 "scroll amount = wheel notches (+down, -up; 3 ≈ a bit, 10 ≈ a page). drag = press, hold and move to the destination " +
                 "(to_cell / to_text / to_x,to_y), e.g. a chess piece, slider or file. pick_place = click the source, then click the " +
@@ -148,6 +154,8 @@ public static partial class DesktopTools
                 .Str("cell", "Board square, e.g. e2 (chess) or 3,5 (row,col), after board(set).").Str("to_cell", "Destination square for drag/pick_place.")
                 .Str("to_text", "Destination by visible label (drag/pick_place).")
                 .Str("text", "Visible label of the thing to click (button/link/menu/tab text).").Int("nth", "Which match if several (1 = first).", min: 1, max: 20)
+                .Int("mark", "Number from your latest look (mode=marks): clicks the exact center of that box. Best target.", min: 1, max: 999)
+                .Int("to_mark", "Destination mark for drag/pick_place.", min: 1, max: 999)
                 .Int("element_id", "From look(mode=elements).")
                 .Str("box", "Most accurate for unlabeled things: [ymin, xmin, ymax, xmax] 0-1000 around the target in the latest image (your box_2d format); clicks its center.")
                 .Num("x", "0-1000", min: 0, max: 1000).Num("y", "0-1000", min: 0, max: 1000)
@@ -397,6 +405,100 @@ public static partial class DesktopTools
         }, ctx.CancellationToken);
     }
 
+    /// <summary>
+    /// "Set of marks": the screenshot with a numbered box on everything clickable (accessibility controls, exact, plus a local
+    /// pixel detector for what accessibility misses: web canvases, games, custom-drawn apps), and the numbered list.
+    /// mouse(mark=N) then clicks the exact center of box N, so the model picks a number instead of estimating coordinates.
+    /// </summary>
+    private static async Task<ToolResult> LookMarks(DesktopContext d, JsonObject a, ToolContext ctx)
+    {
+        var s = d.Settings();
+        if (!s.ScreenObservationEnabled) return ToolResult.Fail("The user turned off screen viewing in Gruby's settings.");
+        if (a.ContainsKey("x1") || a.ContainsKey("x2")) return await LookImage(d, a, ctx); // zooming: the plain picture
+        var targetName = a.Str("target", "window");
+        string? err = null;
+        var w = targetName == "window" ? LookWindow(d, a, ctx, out err) : null;
+        if (err is not null) return ToolResult.Fail(err);
+        if (w is not null && DesktopContext.IsExcluded(w, s)) return ToolResult.Fail($"That window ({w.ProcessName}) is privacy-excluded by the user.");
+        var target = targetName switch { "screen" => CaptureTarget.Monitor, "all_screens" => CaptureTarget.AllMonitors, _ => CaptureTarget.ActiveWindow };
+        bool behind = w is not null && !w.IsForeground;
+        return await Task.Run(() =>
+        {
+            var img = behind
+                ? d.Screen!.CaptureWindow(w!.Handle, s.ScreenshotMaxWidth, s.JpegQuality)
+                : d.Screen!.Capture(target, (int)a.Int("monitor", 0), null, s.ScreenshotMaxWidth, s.JpegQuality, d.Redactions());
+            var area = img.SourceRect;
+            var thumb = behind ? d.Screen.WindowThumbnail(w!.Handle, area, FrameDiff.ThumbW, FrameDiff.ThumbH)
+                               : d.Screen.Thumbnail(area, FrameDiff.ThumbW, FrameDiff.ThumbH);
+            long handle = targetName == "window" ? w?.Handle ?? 0 : 0;
+            var now = DateTimeOffset.Now;
+            var winBounds = w?.Bounds ?? area;
+            // nothing changed since the last marks: they're still valid (saves a picture)
+            if (!a.Bool("force") && d.LastMarks.TryGetValue(ctx.Caller.Id, out var prevMarks) && prevMarks.Window == handle && prevMarks.Area == area &&
+                d.LastObservation.TryGetValue(ctx.Caller.Id, out var prev) && prev.Rect == area && now - prevMarks.Time < TimeSpan.FromSeconds(45) &&
+                !FrameDiff.Changed(prev.Thumb, thumb))
+            {
+                d.LastObservation[ctx.Caller.Id] = prev with { Time = now };
+                d.LastMarks[ctx.Caller.Id] = prevMarks with { Time = now };
+                return ToolResult.Success(new JsonObject { ["unchanged"] = $"Same screen as your previous look: marks 1-{prevMarks.Marks.Count} are still valid." });
+            }
+            // accessibility: the window itself (or the one in front, when looking at a whole screen)
+            IReadOnlyList<UiElementInfo> els = Array.Empty<UiElementInfo>();
+            var uiaWin = w ?? d.Windows?.Foreground();
+            if (d.Uia is not null && uiaWin is not null && !DesktopContext.IsExcluded(uiaWin, s))
+                try { els = d.Uia.Inspect(uiaWin.Handle, 14, 400); } catch (Exception ex) { Log.Warn("marks", "accessibility: " + ex.Message); }
+            // pixels: what accessibility doesn't expose
+            int aw = Math.Clamp(area.Width, 16, 800), ah = Math.Clamp((int)((long)area.Height * aw / Math.Max(1, area.Width)), 16, 800);
+            var detected = new List<ScreenRect>();
+            try
+            {
+                var gray = behind ? d.Screen.WindowThumbnail(w!.Handle, area, aw, ah) : d.Screen.Thumbnail(area, aw, ah);
+                var red = behind ? new List<ScreenRect>() : d.Redactions();
+                detected = ScreenMarks.ToScreen(ScreenMarks.Detect(gray, aw, ah), aw, ah, area)
+                    .Where(b => !red.Any(r => !r.Intersect(b).IsEmpty)).ToList();
+            }
+            catch (Exception ex) { Log.Warn("marks", "detector: " + ex.Message); }
+            var marks = ScreenMarks.Build(area, els, detected);
+            var drawn = marks.Count > 0 ? d.Screen.DrawMarks(img, marks, s.JpegQuality) : null;
+            d.LastObservation[ctx.Caller.Id] = new DesktopContext.Observation(area, img.Width, img.Height, thumb, now, handle);
+            d.LastMarks[ctx.Caller.Id] = new DesktopContext.MarkSet(now, handle, area, winBounds, marks.ToDictionary(m => m.Number));
+            var list = new StringBuilder();
+            var spots = new List<int>();
+            foreach (var m in marks)
+            {
+                int cx = (int)((m.CenterX - area.X) * 1000L / Math.Max(1, area.Width)), cy = (int)((m.CenterY - area.Y) * 1000L / Math.Max(1, area.Height));
+                if (m.Kind == "spot" && drawn is not null) { spots.Add(m.Number); continue; }
+                list.Append(m.Number).Append(' ').Append(m.Kind);
+                if (m.Label.Length > 0) list.Append(" \"").Append(Clip(SecretRedactor.Redact(m.Label), 50)).Append('"');
+                list.Append(" @").Append(Math.Clamp(cx, 0, 1000)).Append(',').Append(Math.Clamp(cy, 0, 1000)).Append('\n');
+            }
+            if (spots.Count > 0) list.Append("unlabeled (icons, text, pictures; see their numbers in the picture): ").Append(string.Join(' ', spots)).Append('\n');
+            var info = new JsonObject
+            {
+                ["shows"] = img.Description,
+                ["marks"] = UntrustedContent.Wrap("screen-marks", list.Length == 0 ? "(nothing clickable found; use x,y or box)" : list.ToString(), 7_000),
+                ["click"] = "mouse(mark=N) clicks the exact center of box N. Typing into a field: mouse(mark=N), then keyboard(type).",
+            };
+            if (w is not null) info["window"] = $"{w.Title} ({w.ProcessName}){(behind ? " [behind the user's window: you can still work in it]" : "")}";
+            if (drawn is null) info["note"] = "Numbers couldn't be drawn on the picture; use the list (@x,y = position in the picture).";
+            var jpeg = drawn ?? img.Jpeg;
+            d.Ledger?.Record("screenshot", jpeg.Length);
+            d.RaiseShared(ctx.Caller.Id);
+            return ToolResult.Success(info, new ImageData("image/jpeg", jpeg));
+        }, ctx.CancellationToken);
+    }
+
+    /// <summary>The mark <paramref name="n"/> from the caller's latest look, if it's still trustworthy.</summary>
+    internal static (ScreenMark? mark, string? error) MarkFor(DesktopContext d, string caller, int n)
+    {
+        if (!d.LastMarks.TryGetValue(caller, out var set)) return (null, "No marks yet: look first (look shows numbers on everything), then mouse(mark=N).");
+        if (LookGate(set.Time, DateTimeOffset.Now) is { } stale) return (null, stale);
+        if (set.Window != 0 && d.Windows?.Get(set.Window) is { } win && win.Bounds != set.WindowBounds)
+            return (null, "That window moved or resized since your look: look again, the numbers changed.");
+        if (!set.Marks.TryGetValue(n, out var m)) return (null, $"There's no mark {n} in your latest look (1-{set.Marks.Count}). Look again.");
+        return (m, null);
+    }
+
     private static Task<ToolResult> LookElements(DesktopContext d, JsonObject a, ToolContext ctx) => Task.Run(() =>
     {
         if (d.Uia is null) return ToolResult.Fail("UI Automation isn't available; use mode=image.");
@@ -494,7 +596,15 @@ public static partial class DesktopTools
         string? note = null;
         int? elementId = null;
         string? snappedByText = null;
-        if (a.StrOrNull("text") is { Length: > 0 } label && d.Uia is not null)
+        if (a.ContainsKey("mark"))
+        {
+            var (m, merr) = MarkFor(d, ctx.Caller.Id, (int)a.Int("mark"));
+            if (m is null) return ToolResult.Fail(merr!);
+            target = (m.CenterX, m.CenterY);
+            snappedByText = m.Label.Length > 0 ? $"#{m.Number} {m.Label}" : $"#{m.Number}";
+            elementId = -1;
+        }
+        else if (a.StrOrNull("text") is { Length: > 0 } label && d.Uia is not null)
         {
             var hit = await Task.Run(() => d.Uia.FindByText(win?.Handle ?? 0, label, (int)a.Int("nth", 1)), ctx.CancellationToken);
             if (hit is null && !a.ContainsKey("x") && !a.ContainsKey("element_id"))
@@ -535,12 +645,18 @@ public static partial class DesktopTools
                 ? (win.Bounds.X + win.Bounds.Width / 2, win.Bounds.Y + win.Bounds.Height / 2) : cur;
         }
         else if (action is "click" or "double_click" or "right_click" or "middle_click" or "down" or "up") target = input.CursorPosition();
-        else return ToolResult.Fail("Give element_id or x,y.");
+        else return ToolResult.Fail("Give a target: mark (from look), text, element_id, cell, box or x,y.");
 
         (int x, int y)? dragTo = null;
         if (action == "drag")
         {
-            if (a.StrOrNull("to_cell") is { Length: > 0 } toCell)
+            if (a.ContainsKey("to_mark"))
+            {
+                var (m, merr) = MarkFor(d, ctx.Caller.Id, (int)a.Int("to_mark"));
+                if (m is null) return ToolResult.Fail(merr!);
+                dragTo = (m.CenterX, m.CenterY);
+            }
+            else if (a.StrOrNull("to_cell") is { Length: > 0 } toCell)
             {
                 var (pt, err) = CellPoint(d, ctx.Caller.Id, toCell);
                 if (pt is null) return ToolResult.Fail(err!);
@@ -553,7 +669,7 @@ public static partial class DesktopTools
                 dragTo = (hit.Value.x, hit.Value.y);
             }
             else if (a.ContainsKey("to_x") && a.ContainsKey("to_y")) dragTo = Map(ObservationRect(d, ctx.Caller.Id), a.Num("to_x"), a.Num("to_y"));
-            else return ToolResult.Fail("drag needs a destination: to_cell, to_text or to_x,to_y.");
+            else return ToolResult.Fail("drag needs a destination: to_mark, to_cell, to_text or to_x,to_y.");
         }
 
         var (px, py) = target!.Value;
@@ -931,9 +1047,10 @@ public static partial class DesktopTools
     private static async Task<ToolResult> PickPlaceAsync(DesktopContext d, JsonObject a, ToolContext ctx)
     {
         var src = new JsonObject { ["action"] = "click" };
-        foreach (var k in new[] { "text", "nth", "element_id", "cell", "x", "y" }) if (a[k] is { } v) src[k] = v.DeepClone();
+        foreach (var k in new[] { "mark", "text", "nth", "element_id", "cell", "x", "y" }) if (a[k] is { } v) src[k] = v.DeepClone();
         var dst = new JsonObject { ["action"] = "click" };
-        if (a["to_cell"] is { } tc) dst["cell"] = tc.DeepClone();
+        if (a["to_mark"] is { } tm) dst["mark"] = tm.DeepClone();
+        else if (a["to_cell"] is { } tc) dst["cell"] = tc.DeepClone();
         else if (a["to_text"] is { } tt) dst["text"] = tt.DeepClone();
         else if (a["to_x"] is { } tx && a["to_y"] is { } ty) { dst["x"] = tx.DeepClone(); dst["y"] = ty.DeepClone(); }
         else return ToolResult.Fail("pick_place needs a destination: to_cell, to_text or to_x,to_y.");
@@ -942,7 +1059,7 @@ public static partial class DesktopTools
         await Task.Delay(d.Settings().HandsOn ? 450 : 220, ctx.CancellationToken);
         var second = await Mouse(d, dst, ctx);
         if (!second.Ok) return ToolResult.Fail("Selected the source, but couldn't click the destination: " + second.Error, second.Data);
-        second.Data["picked"] = a.StrOrNull("cell") ?? a.StrOrNull("text") ?? "source";
+        second.Data["picked"] = a.StrOrNull("cell") ?? a.StrOrNull("text") ?? (a.ContainsKey("mark") ? "#" + a.Int("mark") : "source");
         return second;
     }
 

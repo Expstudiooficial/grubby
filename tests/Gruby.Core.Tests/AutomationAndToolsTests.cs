@@ -1427,3 +1427,292 @@ public class ScrollAndStopTests
     public void Only_a_real_stop_command_stops_the_job(string said, bool stop) =>
         Assert.Equal(stop, Gruby.Core.Orchestration.MissionRunner.IsStopCommand(said));
 }
+
+public class ScreenMarksTests
+{
+    private static byte[] Canvas(int w, int h, byte bg = 245) => Enumerable.Repeat(bg, w * h).ToArray();
+
+    // a "button": a filled box with a few dark letter strokes inside
+    private static void Button(byte[] img, int w, int x, int y, int bw, int bh)
+    {
+        for (int yy = y; yy < y + bh; yy++) for (int xx = x; xx < x + bw; xx++) img[yy * w + xx] = 200;
+        for (int k = 0; k < 4; k++)
+            for (int yy = y + bh / 4; yy < y + bh * 3 / 4; yy++)
+                for (int xx = x + 6 + k * 7; xx < x + 9 + k * 7; xx++) img[yy * w + xx] = 30;
+    }
+
+    [Fact]
+    public void Finds_each_button_once()
+    {
+        int w = 400, h = 300;
+        var img = Canvas(w, h);
+        Button(img, w, 20, 20, 60, 24);
+        Button(img, w, 200, 20, 60, 24);
+        Button(img, w, 100, 200, 80, 30);
+        var found = Gruby.Core.Imaging.ScreenMarks.Detect(img, w, h);
+        Assert.InRange(found.Count, 3, 6);
+        foreach (var (cx, cy) in new[] { (50, 32), (230, 32), (140, 215) })
+            Assert.Contains(found, b => b.Contains(cx, cy) || Math.Abs(b.X + b.Width / 2 - cx) < 20 && Math.Abs(b.Y + b.Height / 2 - cy) < 12);
+    }
+
+    [Fact]
+    public void Blank_screen_has_no_marks() =>
+        Assert.Empty(Gruby.Core.Imaging.ScreenMarks.Detect(Canvas(300, 200), 300, 200));
+
+    [Fact]
+    public void Accessibility_first_numbered_in_reading_order_no_duplicates()
+    {
+        var area = new Gruby.Core.Platform.ScreenRect(0, 0, 1000, 800);
+        var els = new[]
+        {
+            new Gruby.Core.Platform.UiElementInfo(1, "Pane", "Pane", "", new(0, 0, 1000, 800), true, false, null, 0),   // whole pane: skipped
+            new Gruby.Core.Platform.UiElementInfo(2, "Sign in", "Button", "", new(800, 20, 120, 40), true, true, null, 2),
+            new Gruby.Core.Platform.UiElementInfo(3, "Search", "Edit", "", new(100, 20, 500, 40), true, false, null, 2),
+            new Gruby.Core.Platform.UiElementInfo(4, "Sign in", "Hyperlink", "", new(805, 25, 110, 30), true, true, null, 3), // same thing, nested
+        };
+        var detected = new[]
+        {
+            new Gruby.Core.Platform.ScreenRect(810, 28, 90, 20),   // the button's text: already covered
+            new Gruby.Core.Platform.ScreenRect(400, 400, 64, 64),  // an icon accessibility missed
+        };
+        var marks = Gruby.Core.Imaging.ScreenMarks.Build(area, els, detected);
+        Assert.Equal(3, marks.Count);
+        Assert.Equal("Search", marks[0].Label);
+        Assert.Equal("field", marks[0].Kind);
+        Assert.Equal("Sign in", marks[1].Label);
+        Assert.Equal(4, marks[1].ElementId); // the tighter one
+        Assert.Equal("spot", marks[2].Kind);
+        Assert.Equal(new[] { 1, 2, 3 }, marks.Select(m => m.Number));
+    }
+
+    [Fact]
+    public void Mark_clicks_need_a_fresh_look()
+    {
+        var d = new Gruby.Core.Tools.BuiltIn.DesktopContext { Lease = new Gruby.Core.Desktop.DesktopLease(), Settings = () => new Gruby.Core.Config.GrubySettings() };
+        Assert.Null(Gruby.Core.Tools.BuiltIn.DesktopTools.MarkFor(d, "live", 1).mark);
+        var m = new Gruby.Core.Imaging.ScreenMark(1, new(10, 10, 20, 20), "OK", "button");
+        d.LastMarks["live"] = new(DateTimeOffset.Now, 0, new(0, 0, 100, 100), new(0, 0, 100, 100), new() { [1] = m });
+        Assert.Equal(20, Gruby.Core.Tools.BuiltIn.DesktopTools.MarkFor(d, "live", 1).mark!.CenterX);
+        Assert.NotNull(Gruby.Core.Tools.BuiltIn.DesktopTools.MarkFor(d, "live", 2).error);
+        d.LastMarks["live"] = new(DateTimeOffset.Now.AddMinutes(-5), 0, new(0, 0, 100, 100), new(0, 0, 100, 100), new() { [1] = m });
+        Assert.Null(Gruby.Core.Tools.BuiltIn.DesktopTools.MarkFor(d, "live", 1).mark);
+    }
+}
+
+public class HydrogenCascadeTests
+{
+    private sealed class FakeBackend : Gruby.Core.Gemini.Cascade.ICascadeBackend
+    {
+        public readonly List<(string model, System.Text.Json.Nodes.JsonObject req)> Calls = new();
+        public Func<string, int, List<System.Text.Json.Nodes.JsonObject>> Reply = (_, _) => new();
+        public Func<string, Exception?> Fail = _ => null;
+        public TimeSpan Delay = TimeSpan.Zero;
+        public int Spoken;
+        public async Task StreamAsync(string model, System.Text.Json.Nodes.JsonObject request, Action<System.Text.Json.Nodes.JsonObject> onChunk, CancellationToken ct)
+        {
+            int n;
+            lock (Calls) { Calls.Add((model, request)); n = Calls.Count; }
+            if (Fail(model) is { } ex) throw ex;
+            if (Delay > TimeSpan.Zero) await Task.Delay(Delay, ct);
+            foreach (var c in Reply(model, n)) onChunk(c);
+        }
+        public Task<byte[]> SpeakAsync(string text, string voice, CancellationToken ct) { Interlocked.Increment(ref Spoken); return Task.FromResult(new byte[4800]); }
+    }
+
+    private static System.Text.Json.Nodes.JsonObject Chunk(params System.Text.Json.Nodes.JsonObject[] parts) => new()
+    {
+        ["candidates"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject
+        {
+            ["content"] = new System.Text.Json.Nodes.JsonObject { ["role"] = "model", ["parts"] = new System.Text.Json.Nodes.JsonArray(parts) }
+        })
+    };
+    private static System.Text.Json.Nodes.JsonObject Text(string t) => new() { ["text"] = t };
+
+    private static Gruby.Core.Gemini.GeminiApiException RateLimit(bool daily = false) => new(429, "RESOURCE_EXHAUSTED", "quota", TimeSpan.FromSeconds(30),
+        daily ? new[] { new Gruby.Core.Gemini.QuotaViolation("m", "GenerateRequestsPerDayPerProjectPerModel-FreeTier", "250", "x") } : Array.Empty<Gruby.Core.Gemini.QuotaViolation>());
+
+    private static Gruby.Core.Gemini.Cascade.ModelLadder Ladder() =>
+        new(() => new[] { "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite" });
+
+    private static async Task<(Gruby.Core.Gemini.Cascade.CascadeTransport t, List<string> got)> Start(FakeBackend b, Gruby.Core.Gemini.Cascade.ModelLadder ladder)
+    {
+        var t = new Gruby.Core.Gemini.Cascade.CascadeTransport(new Gruby.Core.Gemini.Cascade.CascadeOptions { Backend = b, Ladder = ladder });
+        await t.ConnectAsync(new Uri("wss://x"), new Dictionary<string, string>(), default);
+        var setup = Gruby.Core.Gemini.Live.LiveMessages.Setup(new Gruby.Core.Gemini.Live.LiveSetupOptions
+        {
+            SystemInstruction = "You are Gruby.", Voice = "Kore",
+            FunctionDeclarations = { new System.Text.Json.Nodes.JsonObject { ["name"] = "app", ["description"] = "d", ["behavior"] = "BLOCKING" } },
+        }, null);
+        await t.SendAsync(setup.ToJsonString(), default);
+        return (t, new List<string>());
+    }
+
+    private static async Task<List<string>> ReadUntil(Gruby.Core.Gemini.Cascade.CascadeTransport t, Func<string, bool> stop, List<string> got, int ms = 5000)
+    {
+        using var cts = new CancellationTokenSource(ms);
+        while (true)
+        {
+            var m = await t.ReceiveAsync(cts.Token);
+            if (m is null) return got;
+            got.Add(m);
+            if (stop(m)) return got;
+        }
+    }
+
+    [Fact]
+    public async Task Answers_speaks_calls_tools_and_keeps_thought_signatures()
+    {
+        var b = new FakeBackend();
+        b.Reply = (model, n) => n == 1
+            ? new() { Chunk(Text("⟦play avic")), Chunk(Text("ii⟧ On it. ")), Chunk(new System.Text.Json.Nodes.JsonObject
+                { ["functionCall"] = new System.Text.Json.Nodes.JsonObject { ["name"] = "app", ["args"] = new System.Text.Json.Nodes.JsonObject { ["name"] = "spotify" } }, ["thoughtSignature"] = "SIG1" }) }
+            : new() { Chunk(Text("Playing now.")) };
+        var (t, got) = await Start(b, Ladder());
+        await ReadUntil(t, m => m.Contains("setupComplete"), got);
+        await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.Text("play avicii").ToJsonString(), default);
+        await ReadUntil(t, m => m.Contains("toolCall"), got);
+        var call = Gruby.Core.Gemini.Live.LiveMessageParser.Parse(got[^1]).OfType<Gruby.Core.Gemini.Live.ToolCallEvent>().Single().Calls.Single();
+        Assert.Equal("app", call.Name);
+        Assert.Equal("spotify", call.Args["name"]!.GetValue<string>());
+        await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.ToolResponse(new[] { new Gruby.Core.Gemini.Live.FunctionResponsePayload(call.Id, "app",
+            new System.Text.Json.Nodes.JsonObject { ["ok"] = true }, "WHEN_IDLE", Array.Empty<Gruby.Core.Gemini.Live.ImageData>()) }).ToJsonString(), default);
+        await ReadUntil(t, m => m.Contains("turnComplete"), got);
+        var events = got.SelectMany(Gruby.Core.Gemini.Live.LiveMessageParser.Parse).ToList();
+        // text input: no "heard" transcript expected, the ⟦⟧ prefix is still never spoken
+        var said = string.Concat(events.OfType<Gruby.Core.Gemini.Live.OutputTranscriptEvent>().Select(e => e.Text));
+        Assert.Contains("On it.", said);
+        Assert.Contains("Playing now.", said);
+        Assert.DoesNotContain("⟦", said);
+        Assert.True(events.OfType<Gruby.Core.Gemini.Live.AudioChunkEvent>().Count() >= 2);
+        Assert.Equal(2, b.Calls.Count);
+        Assert.Equal("gemini-4-hydrogen", b.Calls[0].model);
+        var second = b.Calls[1].req.ToJsonString();
+        Assert.Contains("SIG1", second);                 // model turn sent back verbatim
+        Assert.Contains("functionResponse", second);
+        Assert.DoesNotContain("scheduling", second);     // Live-only fields removed
+        Assert.DoesNotContain("behavior", second);
+        Assert.Contains("thinkingLevel", second);
+        await t.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Out_of_quota_falls_down_the_ladder_then_hands_over_to_live()
+    {
+        var b = new FakeBackend { Reply = (_, _) => new() { Chunk(Text("Hi!")) } };
+        b.Fail = m => m == "gemini-4-hydrogen" ? RateLimit(daily: true) : null;
+        var ladder = Ladder();
+        var switched = new List<string?>();
+        ladder.Switched += (_, to, _) => switched.Add(to);
+        var (t, got) = await Start(b, ladder);
+        await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.Text("hey").ToJsonString(), default);
+        await ReadUntil(t, m => m.Contains("turnComplete"), got);
+        Assert.Equal(new[] { "gemini-4-hydrogen", "gemini-3.8-flash" }, b.Calls.Select(c => c.model));
+        Assert.Equal("gemini-3.8-flash", switched.Single());
+        Assert.Equal("gemini-3.8-flash", ladder.Current);
+
+        b.Fail = _ => RateLimit();
+        await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.Text("again").ToJsonString(), default);
+        await ReadUntil(t, _ => false, got);              // ends when the transport closes
+        Assert.True(ladder.AllResting);
+        Assert.Null(switched[^1]);
+        Assert.Equal(Gruby.Core.Gemini.Cascade.CascadeTransport.HandOffReason, t.CloseReason);
+        // the session must treat it as a reconnect (to Live), never as a fatal quota error
+        Assert.DoesNotContain("quota", t.CloseReason!, StringComparison.OrdinalIgnoreCase);
+        await t.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Talking_over_him_interrupts()
+    {
+        var b = new FakeBackend { Delay = TimeSpan.FromSeconds(3), Reply = (_, _) => new() { Chunk(Text("A very long answer.")) } };
+        var (t, got) = await Start(b, Ladder());
+        await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.Text("tell me a story").ToJsonString(), default);
+        await Task.Delay(200);
+        var loud = Tone(0.3, 300);
+        await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.Audio(loud).ToJsonString(), default);
+        await ReadUntil(t, m => m.Contains("interrupted"), got);
+        Assert.Contains(got, m => m.Contains("interrupted"));
+        await t.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Voice_goes_to_the_model_as_audio_and_the_transcript_comes_back()
+    {
+        var b = new FakeBackend { Reply = (_, _) => new() { Chunk(Text("⟦what time is it⟧ Half past nine.")) } };
+        var (t, got) = await Start(b, Ladder());
+        foreach (var f in new[] { Tone(0.3, 600), Tone(0, 1000) })
+            for (int i = 0; i < f.Length; i += 3200)
+                await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.Audio(f.AsSpan(i, Math.Min(3200, f.Length - i))).ToJsonString(), default);
+        await ReadUntil(t, m => m.Contains("turnComplete"), got);
+        var events = got.SelectMany(Gruby.Core.Gemini.Live.LiveMessageParser.Parse).ToList();
+        Assert.Equal("what time is it", events.OfType<Gruby.Core.Gemini.Live.InputTranscriptEvent>().Single().Text);
+        Assert.Contains("audio/wav", b.Calls[0].req.ToJsonString());
+        await t.DisposeAsync();
+    }
+
+    private static byte[] Tone(double amp, int ms)
+    {
+        int n = 16 * ms;
+        var o = new byte[n * 2];
+        for (int i = 0; i < n; i++)
+        {
+            var v = (short)(amp * 32767 * Math.Sin(2 * Math.PI * 220 * i / 16000.0));
+            o[2 * i] = (byte)v; o[2 * i + 1] = (byte)(v >> 8);
+        }
+        return o;
+    }
+
+    [Fact]
+    public void Heard_prefix_is_split_off_across_chunks()
+    {
+        var p = new Gruby.Core.Gemini.Cascade.HeardParser(true);
+        Assert.Equal("", p.Feed("  ⟦zapni "));
+        Assert.Equal("Jasné, zapínam.", p.Feed("hudbu⟧ Jasné, zapínam."));
+        Assert.Equal("zapni hudbu", p.Transcript);
+        Assert.Equal(" ďalej", p.Feed(" ďalej"));
+        var q = new Gruby.Core.Gemini.Cascade.HeardParser(true);
+        Assert.Equal("No tag here.", q.Feed("No tag here."));
+        Assert.Null(q.Transcript);
+    }
+
+    [Fact]
+    public void Sentences_are_cut_for_the_voice()
+    {
+        var sb = new System.Text.StringBuilder("Gemini 3.5 is here. It's fast! And");
+        var got = Gruby.Core.Gemini.Cascade.SentenceSplitter.TakeComplete(sb);
+        Assert.Equal(new[] { "Gemini 3.5 is here.", "It's fast!" }, got);
+        Assert.Equal(" And", sb.ToString());
+        Assert.Equal("Look at this a link", Gruby.Core.Gemini.Cascade.SentenceSplitter.Speakable("**Look** at this 🎉 https://x.com/y"));
+    }
+
+    [Fact]
+    public void Ladder_rests_models_and_comes_back()
+    {
+        var now = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
+        var l = Ladder();
+        l.Now = () => now;
+        l.Failed("gemini-4-hydrogen", RateLimit());
+        Assert.Equal("gemini-3.8-flash", l.Current);
+        now = now.AddSeconds(31);
+        Assert.Equal("gemini-4-hydrogen", l.Current);
+        l.Failed("gemini-4-hydrogen", RateLimit(daily: true));
+        now = now.AddHours(3);
+        Assert.Equal("gemini-3.8-flash", l.Current);   // daily limit: rests until midnight Pacific
+        l.Failed("gemini-4-hydrogen", new Gruby.Core.Gemini.GeminiApiException(401, "UNAUTHENTICATED", "API key not valid", null, Array.Empty<Gruby.Core.Gemini.QuotaViolation>()));
+        Assert.Equal("gemini-3.8-flash", l.Current);   // a bad key isn't a model problem: no switching around
+    }
+
+    [Fact]
+    public void Segmenter_finds_speech_and_ignores_clicks()
+    {
+        var s = new Gruby.Core.Gemini.Cascade.UtteranceSegmenter();
+        var got = new List<byte[]>();
+        s.Utterance += got.Add;
+        void Feed(byte[] pcm) { for (int i = 0; i < pcm.Length; i += 640) s.Feed(pcm.AsSpan(i, Math.Min(640, pcm.Length - i)).ToArray(), DateTimeOffset.Now); }
+        Feed(Tone(0, 500)); Feed(Tone(0.3, 60)); Feed(Tone(0, 1000));      // a click
+        Assert.Empty(got);
+        Feed(Tone(0.3, 800)); Feed(Tone(0, 1000));                          // a sentence
+        Assert.Single(got);
+        Assert.InRange(got[0].Length / 32, 800, 2200);
+    }
+}

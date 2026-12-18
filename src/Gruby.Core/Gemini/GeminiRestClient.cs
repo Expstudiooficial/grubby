@@ -147,6 +147,116 @@ public sealed class GeminiRestClient
         }
     }
 
+    /// <summary>
+    /// models/{model}:streamGenerateContent (server-sent events): each chunk is handed to <paramref name="onChunk"/> as it
+    /// arrives, so speech can start before the whole answer exists. No retries: a voice turn can't wait, the caller moves
+    /// to the next model instead. Errors before the first chunk throw <see cref="GeminiApiException"/>.
+    /// </summary>
+    public async Task StreamGenerateContentAsync(string model, JsonObject request, Action<JsonObject> onChunk, CancellationToken ct)
+    {
+        model = model.StartsWith("models/") ? model[7..] : model;
+        var payload = request.ToJsonString();
+        using var req = NewRequest(HttpMethod.Post, $"{BaseUrl}/models/{model}:streamGenerateContent?alt=sse");
+        req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+        _ledger?.Record("gemini-rest:" + model, payload.Length);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            var err = ParseError((int)resp.StatusCode, await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), resp.Headers.RetryAfter);
+            _usage?.RecordError(model, err);
+            throw err;
+        }
+        using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        JsonObject? usage = null;
+        bool first = true;
+        var data = new StringBuilder();
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+            if (line is null || line.Length == 0)
+            {
+                // a blank line ends one event
+                if (data.Length > 0)
+                {
+                    JsonObject? chunk = null;
+                    try { chunk = JsonNode.Parse(data.ToString()) as JsonObject; } catch (JsonException) { }
+                    data.Clear();
+                    if (chunk is not null)
+                    {
+                        if (chunk["error"] is not null) throw ParseError(500, chunk.ToJsonString());
+                        if (first) { first = false; Metrics.Record("rest." + model + ".first_chunk_ms", sw.Elapsed.TotalMilliseconds); }
+                        if (chunk["usageMetadata"] is JsonObject u) usage = u;
+                        onChunk(chunk);
+                    }
+                }
+                if (line is null) break;
+                continue;
+            }
+            if (line.StartsWith("data:")) data.Append(line.AsSpan(5).TrimStart());
+        }
+        _usage?.RecordRest(model, usage);
+    }
+
+    /// <summary>
+    /// Text to speech with a Gemini TTS model through the Interactions API (verified against the speech-generation docs,
+    /// 2026-12-18): returns raw 24 kHz mono 16-bit PCM. <paramref name="voice"/> is a prebuilt voice name (Puck, Kore, …).
+    /// </summary>
+    public async Task<byte[]> SpeakAsync(string model, string text, string voice, string? style, CancellationToken ct)
+    {
+        var content = new JsonObject { ["type"] = "text", ["text"] = text };
+        if (!string.IsNullOrWhiteSpace(style))
+            content["annotations"] = new JsonArray(new JsonObject { ["type"] = "speech_metadata", ["style"] = style });
+        var body = new JsonObject
+        {
+            ["model"] = model,
+            ["input"] = new JsonArray(new JsonObject { ["type"] = "user_input", ["content"] = new JsonArray(content) }),
+            ["response_format"] = new JsonObject { ["type"] = "audio", ["mime_type"] = "audio/l16", ["sample_rate"] = 24000 },
+            ["generation_config"] = new JsonObject { ["speech_config"] = new JsonArray(new JsonObject { ["voice"] = voice }) },
+        };
+        var payload = body.ToJsonString();
+        using var req = NewRequest(HttpMethod.Post, $"{BaseUrl}/interactions");
+        req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+        _ledger?.Record("gemini-tts:" + model, payload.Length);
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        var respBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            var err = ParseError((int)resp.StatusCode, respBody, resp.Headers.RetryAfter);
+            _usage?.RecordError(model, err);
+            throw err;
+        }
+        var pcm = ExtractInteractionAudio(JsonNode.Parse(respBody) as JsonObject);
+        _usage?.RecordRest(model, (JsonNode.Parse(respBody) as JsonObject)?["usage"] as JsonObject);
+        return pcm ?? throw new GeminiApiException(500, "NO_AUDIO", "The speech model returned no audio.", null, Array.Empty<QuotaViolation>());
+    }
+
+    /// <summary>The last audio block of an Interactions response (steps[].content[] with type "audio"), WAV header removed.</summary>
+    public static byte[]? ExtractInteractionAudio(JsonObject? root)
+    {
+        string? b64 = null;
+        foreach (var step in root?["steps"]?.AsArray() ?? new JsonArray())
+            foreach (var c in step?["content"]?.AsArray() ?? new JsonArray())
+                if (c?["type"]?.GetValue<string>() == "audio" && c["data"] is JsonValue v) b64 = v.GetValue<string>();
+        if (b64 is null) return null;
+        var bytes = Convert.FromBase64String(b64);
+        // a unary default would be WAV: skip the RIFF header if one came back anyway
+        if (bytes.Length > 44 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F')
+        {
+            int i = 12;
+            while (i + 8 <= bytes.Length)
+            {
+                int size = BitConverter.ToInt32(bytes, i + 4);
+                if (bytes[i] == 'd' && bytes[i + 1] == 'a' && bytes[i + 2] == 't' && bytes[i + 3] == 'a')
+                    return bytes.AsSpan(i + 8, Math.Min(size, bytes.Length - i - 8)).ToArray();
+                i += 8 + Math.Max(0, size);
+            }
+            return bytes[44..];
+        }
+        return bytes;
+    }
+
     public static GeminiApiException ParseError(int status, string body, RetryConditionHeaderValue? retryHeader = null)
     {
         string? statusText = null;

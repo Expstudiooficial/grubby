@@ -6,6 +6,7 @@ using Gruby.Core.Desktop;
 using Gruby.Core.Diagnostics;
 using Gruby.Core.Gemini;
 using Gruby.Core.Gemini.Live;
+using Gruby.Core.Gemini.Cascade;
 using Gruby.Core.Memory;
 using Gruby.Core.Persona;
 using Gruby.Core.Platform;
@@ -41,6 +42,8 @@ public sealed class PlatformServices
     /// <summary>Build-time embedded key (optional). The user's own key in the secret store always wins.</summary>
     public Func<string?> EmbeddedApiKey { get; init; } = () => null;
     public Func<ILiveTransport>? LiveTransportFactory { get; init; }
+    /// <summary>Bundled offline neural voice (optional): Gruby's voice when the Gemini voice is out of quota or off.</summary>
+    public INeuralVoice? NeuralVoice { get; init; }
     public HttpMessageHandler? HttpHandler { get; init; }
 }
 
@@ -75,6 +78,10 @@ public sealed class GrubyHost : IAsyncDisposable
 
     public string? ResolvedWorkerModel { get; private set; }
     public string? ResolvedLiveModel { get; private set; }
+    /// <summary>Brain models in order (Hydrogen → Flash → Flash-Lite); resting ones are skipped until their quota is back.</summary>
+    public ModelLadder BrainLadder { get; }
+    /// <summary>The model answering right now (a brain model, or the Live model as the last resort).</summary>
+    public string? ActiveBrainModel { get; private set; }
     public IReadOnlyList<ModelInfo> AvailableModels { get; private set; } = Array.Empty<ModelInfo>();
     public string? ModelDetectionError { get; private set; }
     private readonly HttpClient _http;
@@ -164,10 +171,35 @@ public sealed class GrubyHost : IAsyncDisposable
             TokensPerMinute = () => Settings.Current.WorkerTokensPerMinute,
         }, Usage);
 
+        // The conversation engine: Gruby's own cascade around the brain models (Hydrogen first), Gemini Live as the last resort.
+        BrainLadder = new ModelLadder(() => Settings.Current.BrainModels);
+        Func<ILiveTransport> liveTransport = platform.LiveTransportFactory ?? (() => new WebSocketLiveTransport());
+        Func<ILiveTransport> transport = () =>
+        {
+            var st = Settings.Current;
+            if (st.Brain == BrainMode.Cascade && BrainLadder.Current is { } brainModel)
+            {
+                ActiveBrainModel = brainModel;
+                return new CascadeTransport(new CascadeOptions
+                {
+                    Backend = new GeminiCascadeBackend(Rest, () => Settings.Current.SpeechModel),
+                    Ladder = BrainLadder,
+                    Thinking = () => Settings.Current.BrainThinking,
+                    CloudVoice = () => Settings.Current.CloudVoice,
+                    LocalVoices = LocalVoices(platform),
+                    Notice = text => Brain?.Notify(text, NoticeKind.Info),
+                });
+            }
+            ActiveBrainModel = ResolvedLiveModel ?? st.LiveModel;
+            return liveTransport();
+        };
         Brain = new GrubyBrain(() => Settings.Current, Tools, Tasks, Memory, Usage, KillSwitch, Lease, GetApiKey,
-            () => ResolvedLiveModel ?? Settings.Current.LiveModel,
-            platform.Microphone, platform.Speaker, platform.WakeWord, platform.Input, platform.LiveTransportFactory, Ledger,
+            () => ActiveBrainModel ?? ResolvedLiveModel ?? Settings.Current.LiveModel,
+            platform.Microphone, platform.Speaker, platform.WakeWord, platform.Input, transport, Ledger,
             SummarizeAsync);
+        BrainLadder.Switched += (from, to, why) => Brain.Notify(to is null
+            ? $"🧠 {from}: {why}. Switching to Gemini Live until it's back."
+            : $"🧠 {from}: {why}. {to} takes over.", NoticeKind.Warning);
         Brain.AttachSpeakerEvents();
         Brain.SidePlayer = platform.SoundPlayer;
         Tools.IsAllowed = name => !Settings.Current.DisabledTools.Contains(name);
@@ -394,6 +426,16 @@ public sealed class GrubyHost : IAsyncDisposable
         };
         var resp = await Rest.GenerateContentAsync(ResolveUtilityModel(), req, CancellationToken.None, maxAttempts: 2);
         return GeminiRestClient.ExtractText(resp);
+    }
+
+    /// <summary>Offline voices, best first: the bundled neural voice (if installed), then the Windows voice.</summary>
+    private static IReadOnlyList<Func<string, CancellationToken, Task<byte[]?>>> LocalVoices(PlatformServices platform)
+    {
+        var list = new List<Func<string, CancellationToken, Task<byte[]?>>>();
+        if (platform.NeuralVoice is { } neural) list.Add((text, ct) => neural.SpeakAsync(text, ct));
+        if (platform.SingingVoice is { } win)
+            list.Add((text, ct) => Task.Run(() => win.Render(text) is { Length: > 0 } f ? Gruby.Core.Audio.Pcm.FloatToPcm16(f) : null, ct));
+        return list;
     }
 
     public async ValueTask DisposeAsync()

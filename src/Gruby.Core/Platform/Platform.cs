@@ -41,6 +41,9 @@ public interface IScreenCapture
         Capture(CaptureTarget.ActiveWindow, 0, null, maxWidth, jpegQuality, Array.Empty<ScreenRect>());
     /// <summary>Change-detection thumbnail of one window's own pixels (works when covered).</summary>
     byte[] WindowThumbnail(long handle, ScreenRect bounds, int width, int height) => Thumbnail(bounds, width, height);
+    /// <summary>The picture with a numbered box drawn on every mark (marks in screen px of <c>img.SourceRect</c>), as JPEG.
+    /// Null when the platform can't draw (the caller then sends the plain picture plus the list).</summary>
+    byte[]? DrawMarks(CapturedImage img, IReadOnlyList<Gruby.Core.Imaging.ScreenMark> marks, int jpegQuality) => null;
 }
 
 /// <summary>
@@ -349,3 +352,9 @@ public static class TextTarget
     }
 }
 
+/// <summary>A local neural text-to-speech voice (runs on this PC, no quota). Output: 24 kHz mono 16-bit PCM.</summary>
+public interface INeuralVoice
+{
+    bool IsReady { get; }
+    Task<byte[]?> SpeakAsync(string text, CancellationToken ct);
+}

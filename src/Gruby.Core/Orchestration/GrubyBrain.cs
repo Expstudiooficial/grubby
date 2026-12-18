@@ -879,7 +879,7 @@ public sealed class GrubyBrain : IAsyncDisposable
         int calls = Interlocked.Exchange(ref _turnToolCalls, 0);
         if (u.Length > 0) { _lastUserAsk = u; _lastUserSaid = u; }
         // (also when he went completely silent: no words and no tools is the worst case of "did nothing")
-        if ((g.Length > 0 || turnDone) && _lastUserAsk is { } ask && _settings().AllowDesktopControl && ActionNudge.ShouldNudge(ask, g, calls))
+        if ((g.Length > 0 || turnDone) && (u.Length > 0 || g.Length > 0) && _lastUserAsk is { } ask && _settings().AllowDesktopControl && ActionNudge.ShouldNudge(ask, g, calls))
         {
             if (!_nudgedFor.Equals(ask)) { _nudgedFor = ask; _nudges = 0; }
             if (_nudges < ActionNudge.MaxNudges)
