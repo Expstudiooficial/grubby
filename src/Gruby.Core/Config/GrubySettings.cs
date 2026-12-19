@@ -271,6 +271,28 @@ public enum BrainMode { Cascade, Live }
 /// the Gemini voice first. OfflinePreferred: offline first. OfflineOnly: never uses voice quota.</summary>
 public enum VoiceOutputMode { Auto, CloudPreferred, OfflinePreferred, OfflineOnly }
 
+/// <summary>Three-way merge for the settings form: copies only the properties the user changed in the form.</summary>
+public static class SettingsMerge
+{
+    /// <summary>Copies into <paramref name="target"/> every property whose value in <paramref name="edited"/> differs from
+    /// <paramref name="baseline"/> (the values when the form opened). Returns how many were copied.</summary>
+    public static int ApplyChanges(GrubySettings baseline, GrubySettings edited, GrubySettings target)
+    {
+        int n = 0;
+        foreach (var prop in typeof(GrubySettings).GetProperties())
+        {
+            if (!prop.CanWrite || !prop.CanRead || prop.GetIndexParameters().Length > 0) continue;
+            if (prop.IsDefined(typeof(JsonIgnoreAttribute), true)) continue;
+            var before = JsonSerializer.Serialize(prop.GetValue(baseline), prop.PropertyType, SettingsStore.JsonOptions);
+            var after = JsonSerializer.Serialize(prop.GetValue(edited), prop.PropertyType, SettingsStore.JsonOptions);
+            if (before == after) continue;
+            prop.SetValue(target, prop.GetValue(edited));
+            n++;
+        }
+        return n;
+    }
+}
+
 public sealed class SettingsStore
 {
     public static readonly JsonSerializerOptions JsonOptions = new()
@@ -331,7 +353,26 @@ public sealed class SettingsStore
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         var tmp = _path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(s, JsonOptions));
-        File.Move(tmp, _path, overwrite: true);
+        var json = JsonSerializer.Serialize(s, JsonOptions);
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, _path, overwrite: true);
+                return;
+            }
+            catch (IOException ex) when (attempt < 5)
+            {
+                // antivirus / backup / sync tools briefly lock the file: try again instead of losing the change
+                Log.Warn("settings", $"Settings file busy ({ex.Message}), retrying");
+                Thread.Sleep(60 * attempt);
+            }
+            catch (UnauthorizedAccessException ex) when (attempt < 5)
+            {
+                Log.Warn("settings", $"Settings file not writable yet ({ex.Message}), retrying");
+                Thread.Sleep(60 * attempt);
+            }
+        }
     }
 }

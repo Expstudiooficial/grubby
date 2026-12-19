@@ -520,9 +520,14 @@ public partial class DashboardWindow : Window
     private readonly List<Action> _apply = new();
     private PasswordBox? _keyBox;
 
+    /// <summary>The settings as they were when this form was built: Save writes only what differs from it, so changes made
+    /// meanwhile elsewhere (Tools page, overlay, tray, wake training, Gruby's own tools) are never reverted.</summary>
+    private GrubySettings? _editBase;
+
     private void BuildSettings()
     {
         _edit = _host.Settings.Current.Clone();
+        _editBase = _host.Settings.Current.Clone();
         _apply.Clear();
         Panel p = SettingsPanel;
         p.Children.Clear();
@@ -745,16 +750,21 @@ public partial class DashboardWindow : Window
     {
         foreach (var a in _apply) a();
         var edited = _edit;
-        _host.Settings.Update(x =>
+        var baseline = _editBase ?? _host.Settings.Current.Clone();
+        int changed = 0;
+        try
         {
-            foreach (var prop in typeof(GrubySettings).GetProperties().Where(pp => pp.CanWrite))
-                if (prop.Name is not (nameof(GrubySettings.OverlayLeft) or nameof(GrubySettings.OverlayTop) or nameof(GrubySettings.ActiveChatId)))
-                    prop.SetValue(x, prop.GetValue(edited));
-        });
+            _host.Settings.Update(x => changed = SettingsMerge.ApplyChanges(baseline, edited, x));
+        }
+        catch (Exception ex)
+        {
+            Log.Error("settings", "Saving settings failed", ex);
+            SettingsStatus.Text = "Couldn't save: " + ex.Message;
+            return;
+        }
         _onSettingsSaved();
-        SettingsStatus.Text = "Saved ✓";
         BuildSettings();
-        SettingsStatus.Text = "Saved ✓";
+        SettingsStatus.Text = changed == 0 ? "Nothing changed." : $"Saved ✓ ({changed} setting{(changed == 1 ? "" : "s")})";
     }
 
     private void SettingsRevert_Click(object s, RoutedEventArgs e) => BuildSettings();
