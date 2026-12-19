@@ -61,6 +61,8 @@ public sealed class GrubySettings
     public string BrainThinking { get; set; } = "auto";
     /// <summary>Which company's models Gruby talks with. Gemini stays the default; OpenAI needs the user's own OpenAI key.</summary>
     public AiProvider Provider { get; set; } = AiProvider.Gemini;
+    /// <summary>A UCI chess engine to use (e.g. stockfish.exe). Empty = find Stockfish automatically, else the built-in engine.</summary>
+    public string ChessEnginePath { get; set; } = "";
     /// <summary>OpenAI voice model (GPT-Live) and the backend it hands work to. IDs from developers.openai.com (Dec 2026).</summary>
     public string OpenAiLiveModel { get; set; } = "gpt-live-1.2";
     public string OpenAiBrainModel { get; set; } = "gpt-6.1-terra";

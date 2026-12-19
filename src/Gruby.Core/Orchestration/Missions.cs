@@ -122,7 +122,7 @@ public sealed class MissionRunner
         var mins = (int)(now - m.Started).TotalMinutes;
         if (m.IdleReplies > 0)
             return $"[mission (from your runtime): after the last {m.IdleReplies} reminder(s) NOTHING happened on screen (no tool was " +
-                   $"called). Goal: \"{m.Goal}\". Call look RIGHT NOW, then act on what you see (mouse / keyboard / game / chess_move). " +
+                   $"called). Goal: \"{m.Goal}\". Call look RIGHT NOW, then act on what you see (mouse / keyboard / game / chess). " +
                    "Don't repeat earlier lines. If it can't be done, call mission(action=stop, reason=…). Don't mention this note.]";
         return $"[mission (from your runtime, not the user): keep going on \"{m.Goal}\", step {m.Steps}, {mins} min in. Look at the screen " +
                "(your video feed, or look), then do the next step yourself; several actions in a row are fine. Don't ask whether to continue " +

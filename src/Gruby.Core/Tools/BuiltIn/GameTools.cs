@@ -27,7 +27,7 @@ public static partial class DesktopTools
                 "hold = hold keys (e.g. \"w\", \"w+d\", \"space\") for `seconds`, optionally aiming (box or x,y) and holding fire " +
                 "(for platformers/driving/any game: several hold calls in a row make real moves). aim = move the mouse to box/x,y " +
                 "and click (`clicks`) or hold fire for `seconds`. stop = stop autoplay. For turn-based games (chess, cards) use " +
-                "look (marks) + board + mouse instead; chess_move gives a strong chess move.",
+                "board(set) + chess (plays a whole game in your own style) instead.",
             Parameters = Schema.Object()
                 .Str("action", "autoplay|hold|aim|stop|status", required: true, enumValues: new[] { "autoplay", "hold", "aim", "stop", "status" })
                 .Str("keys", "For hold: keys held together, e.g. w | w+d | space | left").Num("seconds", "How long (0.1-10).", min: 0.1, max: 10)
@@ -149,13 +149,14 @@ public static partial class DesktopTools
             },
         };
 
+        yield return ChessTool(d, on);
+
         yield return new ToolDefinition
         {
             Name = "chess_move",
             Description =
-                "A strong chess move for a position. Read the board from your look and give it as FEN (pieces from rank 8 to 1, " +
-                "side to move). Returns the move as from/to squares: then drag it with mouse(action=drag, cell=from, to_cell=to) " +
-                "after board(set). Much stronger than guessing moves yourself.",
+                "One strong move for a position given as FEN (for questions like 'what's the best move here?'). To PLAY a game use the " +
+                "chess tool instead: it tracks the game, reads the board and plays in your own style.",
             Parameters = Schema.Object().Str("fen", "The position in FEN.", required: true)
                 .Str("level", "easy|normal|hard (default normal)", enumValues: new[] { "easy", "normal", "hard" }).Build(),
             BaseRisk = RiskLevel.Safe,

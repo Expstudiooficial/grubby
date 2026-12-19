@@ -61,6 +61,7 @@ public sealed class DesktopContext
     /// <summary>A board/grid on screen (chess, checkers, minesweeper…) so moves can target cells like "e4".</summary>
     internal sealed record Board(ScreenRect Rect, int Cols, int Rows, bool Flipped, long Window, ScreenRect WindowBoundsAtSet);
     internal readonly ConcurrentDictionary<string, Board> Boards = new();
+    internal readonly ConcurrentDictionary<string, Gruby.Core.Games.ChessGame> ChessGames = new();
 
     /// <summary>
     /// The window this caller is working in: the one from its latest look (if recent and still open), else the active window.
@@ -631,7 +632,7 @@ public static partial class DesktopTools
 
     // ================================================================== mouse
 
-    private static async Task<ToolResult> Mouse(DesktopContext d, JsonObject a, ToolContext ctx)
+    internal static async Task<ToolResult> Mouse(DesktopContext d, JsonObject a, ToolContext ctx)
     {
         var input = d.Input!;
         var action = a.Str("action", "click");
@@ -1147,6 +1148,36 @@ public static partial class DesktopTools
                 return ToolResult.Success(res);
             }
         }
+    }
+
+    /// <summary>A Size×Size grayscale capture of the board's playing area (following the window if it moved), for chess vision.
+    /// Works when the board's window is behind others. Null + why when there's no usable board.</summary>
+    internal static (byte[]? gray, bool flipped, string? error) BoardGray(DesktopContext d, string caller)
+    {
+        if (d.Screen is null) return (null, false, "Screen capture isn't available.");
+        if (!d.Boards.TryGetValue(caller, out var b)) return (null, false, "No board set: look at it, then board(action=set, x1,y1,x2,y2).");
+        if (b.Cols != 8 || b.Rows != 8) return (null, false, "The board isn't set as 8x8.");
+        var rect = b.Rect;
+        WindowInfo? win = b.Window != 0 ? d.Windows?.ListWindows().FirstOrDefault(w => w.Handle == b.Window) : null;
+        if (win is not null && !b.WindowBoundsAtSet.IsEmpty)
+        {
+            if (win.Bounds.Width != b.WindowBoundsAtSet.Width || win.Bounds.Height != b.WindowBoundsAtSet.Height)
+                return (null, false, "The window was resized since board(set): look and set the board again.");
+            rect = new ScreenRect(rect.X + win.Bounds.X - b.WindowBoundsAtSet.X, rect.Y + win.Bounds.Y - b.WindowBoundsAtSet.Y, rect.Width, rect.Height);
+        }
+        int n = Gruby.Core.Games.BoardSnapshot.Size;
+        try
+        {
+            if (win is null || win.IsForeground) return (d.Screen.Thumbnail(rect, n, n), b.Flipped, null);
+            // behind other windows: capture the window's own pixels at full size, then cut out the board
+            var wb = win.Bounds;
+            int fw = Math.Clamp(wb.Width, 1, 3840), fh = Math.Clamp(wb.Height, 1, 2400);
+            var full = d.Screen.WindowThumbnail(win.Handle, wb, fw, fh);
+            if (full.Length != fw * fh) return (null, b.Flipped, "Couldn't capture the board's window.");
+            return (Gruby.Core.Games.BoardSnapshot.Crop(full, fw, fh, (rect.X - wb.X) * fw / Math.Max(1, wb.Width),
+                (rect.Y - wb.Y) * fh / Math.Max(1, wb.Height), rect.Width * fw / Math.Max(1, wb.Width), rect.Height * fh / Math.Max(1, wb.Height)), b.Flipped, null);
+        }
+        catch (Exception ex) { return (null, b.Flipped, "Board capture failed: " + ex.Message); }
     }
 
     /// <summary>Screen point of a board cell, following the window if it moved since board(set).</summary>

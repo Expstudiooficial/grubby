@@ -592,6 +592,11 @@ public partial class DashboardWindow : Window
         };
         oaClear.Click += (_, _) => { _host.SetUserOpenAiKey(null); SettingsStatus.Text = "Your OpenAI key was removed."; BuildSettings(); };
 
+        p = Section("Chess");
+        Hint(p, "Gruby plays chess as himself: an engine lists the good moves, he picks one in his own style and level and talks about " +
+                "it. Install Stockfish (free) for stronger suggestions: he finds it in Program Files\\Stockfish or on PATH, or put its path here.");
+        Text(p, "Stockfish path (optional)", e.ChessEnginePath, v => e.ChessEnginePath = v.Trim());
+
         p = Section("Startup");
         Check(p, "Start Gruby automatically when Windows starts (quietly in the background, listening for “Hey Gruby”)", e.StartWithWindows, v => e.StartWithWindows = v);
         Hint(p, "Things that should happen at startup (a morning briefing, opening apps…) go on the Automations page.");
