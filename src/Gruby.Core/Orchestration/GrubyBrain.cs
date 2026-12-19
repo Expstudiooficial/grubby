@@ -75,6 +75,14 @@ public sealed class GrubyBrain : IAsyncDisposable
     private DateTimeOffset _lastVoiceFrame = DateTimeOffset.MinValue;
     private bool _micStreaming;                      // currently forwarding mic audio to Live
     private readonly Queue<byte[]> _preRoll = new(); // last ~400 ms of mic audio while gated
+    // ---- local fast commands ("open Spotify", "next song"): the utterance is recognised on this PC as well
+    private readonly FastLedger _fastLedger = new();
+    private readonly Queue<byte[]> _fastPre = new();
+    private List<byte[]>? _fastUtterance;
+    private int _fastBytes;
+    private DateTimeOffset _fastStartedAt;
+    private const int FastMaxBytes = 16000 * 2 * 7;   // a command is short: 7 s cap
+    private const int FastMinBytes = 16000 * 2 * 3 / 10; // and at least 0.3 s
     private const int PreRollFrames = 20;            // 20 x 20 ms
     /// <summary>Keep streaming a little past the reply pause so Gemini, not our token saver, decides the turn ended.</summary>
     private double StreamHangoverMs => _settings().PauseBeforeReplyMs + 300;
@@ -230,6 +238,7 @@ public sealed class GrubyBrain : IAsyncDisposable
             if (_active && _session?.IsConnected == true) return;
             Log.Info("brain", "Activating: " + reason);
             _active = true;
+            if (_settings().FastCommands) LocalSpeech?.Prepare(); // load (or fetch once) the on-device recognizer
             ActiveChanged?.Invoke(true);
             _wake?.Stop();
             EnsureMicState();
@@ -306,6 +315,9 @@ public sealed class GrubyBrain : IAsyncDisposable
 
     /// <summary>Gruby's voice audio as it arrives (24 kHz PCM16), e.g. to record him singing.</summary>
     public event Action<byte[]>? ModelAudio;
+
+    /// <summary>On-device recognizer for instant commands; null = the fast path is off.</summary>
+    public ILocalSpeechRecognizer? LocalSpeech { get; set; }
 
     /// <summary>While true, Gruby's voice is not played (it still goes to <see cref="ModelAudio"/>): used to record his singing quietly.</summary>
     public bool MuteVoice { get; set; }
@@ -488,6 +500,7 @@ public sealed class GrubyBrain : IAsyncDisposable
             _wake?.Feed(pcm16k);
             return;
         }
+        bool wasSpeaking = _vad.IsSpeaking;
         _vad.Process(rms);
         var session = _session;
         if (session is null) return;
@@ -497,6 +510,7 @@ public sealed class GrubyBrain : IAsyncDisposable
         var forward = _echo.ShouldForward(rms, Math.Max(_speaker?.CurrentLevel ?? 0, music ? SidePlayer!.CurrentLevel : 0), speaking);
         // Substitute silence (same duration) when the frame is probably our own voice from the speakers.
         var frame = forward ? pcm16k : new byte[pcm16k.Length];
+        FastCapture(frame, wasSpeaking, _vad.IsSpeaking);
 
         if (!_settings().SaveTokensWhenSilent)
         {
@@ -531,6 +545,95 @@ public sealed class GrubyBrain : IAsyncDisposable
             _preRoll.Enqueue(frame);
             while (_preRoll.Count > PreRollFrames) _preRoll.Dequeue();
         }
+    }
+
+    // ===================================================================== local fast commands
+
+    /// <summary>Keeps the current utterance (with a short pre-roll) and hands it to the local recognizer when it ends.
+    /// The audio still streams to the cloud model as usual: this runs alongside, it never holds anything back.</summary>
+    private void FastCapture(byte[] frame, bool wasSpeaking, bool speaking)
+    {
+        if (LocalSpeech is null || !_settings().FastCommands) { _fastUtterance = null; _fastPre.Clear(); return; }
+        if (!wasSpeaking && speaking)
+        {
+            _fastUtterance = new List<byte[]>(_fastPre);
+            _fastBytes = _fastUtterance.Sum(f => f.Length);
+            _fastStartedAt = DateTimeOffset.Now;
+            _fastPre.Clear();
+        }
+        if (_fastUtterance is { } u)
+        {
+            u.Add(frame);
+            _fastBytes += frame.Length;
+            if (_fastBytes > FastMaxBytes) _fastUtterance = null; // a long sentence isn't a quick command
+        }
+        else
+        {
+            _fastPre.Enqueue(frame);
+            while (_fastPre.Count > 12) _fastPre.Dequeue();
+        }
+        if (wasSpeaking && !speaking && _fastUtterance is { } done)
+        {
+            _fastUtterance = null;
+            if (_fastBytes < FastMinBytes) return;
+            var pcm = new byte[_fastBytes];
+            int at = 0;
+            foreach (var f in done) { Buffer.BlockCopy(f, 0, pcm, at, f.Length); at += f.Length; }
+            var started = _fastStartedAt;
+            _ = Task.Run(() => FastPathAsync(pcm, started));
+        }
+    }
+
+    /// <summary>English only for now: the small on-device model can't hear Slovak reliably, so Slovak goes to the model.</summary>
+    private bool FastLanguageOk()
+    {
+        var code = _settings().LanguageCode;
+        if (!string.IsNullOrWhiteSpace(code) && !code.StartsWith("en", StringComparison.OrdinalIgnoreCase)) return false;
+        return _lastUserSaid is not { Length: > 0 } last || !Lang.LooksSlovak(last);
+    }
+
+    private async Task FastPathAsync(byte[] pcm, DateTimeOffset started)
+    {
+        var asr = LocalSpeech;
+        if (asr is null || !_active) return;
+        if (!asr.IsReady) { asr.Prepare(); return; }
+        if (!FastLanguageOk()) return;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        string? text;
+        try { text = await asr.RecognizeAsync(pcm, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { Log.Warn("fast", "Local recognition failed: " + ex.Message); return; }
+        var cmd = FastCommands.Parse(text);
+        Log.Info("fast", $"Heard \"{text}\" locally in {sw.ElapsedMilliseconds} ms → {(cmd is null ? "no quick command" : cmd.Done)}");
+        if (cmd is null || !_active) return;
+        await RunFastAsync(cmd, started).ConfigureAwait(false);
+    }
+
+    /// <summary>Do a recognised command now. False when it couldn't be done here (then the model does it as usual).</summary>
+    internal async Task<bool> RunFastAsync(FastCommand cmd, DateTimeOffset utteranceStarted)
+    {
+        if (cmd.Kind == FastKind.Stop)
+        {
+            StopSpeaking();
+            if (Missions.Current is { } mission && utteranceStarted > mission.Started) Missions.End("you said stop");
+            if (Autopilot.Current is not null && utteranceStarted > Autopilot.StartedAt) Autopilot.Stop("you said stop");
+            Raise("⚡ Stopped.", NoticeKind.Info);
+            return true;
+        }
+        if (cmd.Tool is null || !_fastLedger.TryBegin(cmd.Tool, cmd.Args, cmd.Done)) return false;
+        ToolResult r;
+        try { r = await _tools.InvokeAsync(cmd.Tool, cmd.Args, ToolCaller.Fast, CancellationToken.None, workingDirectory: null).ConfigureAwait(false); }
+        catch (Exception ex) { r = ToolResult.Fail(ex.Message); }
+        if (!r.Ok)
+        {
+            _fastLedger.Complete(cmd.Tool, cmd.Args, null);
+            Log.Info("fast", $"Quick command \"{cmd.Done}\" didn't work here ({r.Error}); the model handles it");
+            return false;
+        }
+        _fastLedger.Complete(cmd.Tool, cmd.Args, r.ToResponseJson());
+        _lastActivity = DateTimeOffset.Now;
+        Metrics.Mark("fast_command");
+        Raise("⚡ " + Capitalize(cmd.Done), NoticeKind.Info);
+        return true;
     }
 
     public void SetMicMuted(bool muted)
@@ -753,6 +856,12 @@ public sealed class GrubyBrain : IAsyncDisposable
 
     private async Task<FunctionResponsePayload> ExecuteAsync(FunctionCall call, string? scheduling, CancellationToken ct)
     {
+        // The user's words were already carried out by the local fast path: don't do it twice (play/pause would undo it).
+        if (await _fastLedger.TakeMatchAsync(call.Name, call.Args).ConfigureAwait(false) is { } already)
+        {
+            Log.Info("fast", $"The model's {call.Name} call was already done locally; not repeated");
+            return new FunctionResponsePayload(call.Id, call.Name, already, scheduling, Array.Empty<ImageData>());
+        }
         if (SideEffectTools.Contains(call.Name))
         {
             var key = CallKey(call.Name, call.Args);

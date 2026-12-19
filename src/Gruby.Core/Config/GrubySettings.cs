@@ -85,6 +85,9 @@ public sealed class GrubySettings
     public float NeuralVoiceSpeed { get; set; } = 1.0f;
     /// <summary>Download the offline voice (about 130 MB, once) in the background when Gruby starts.</summary>
     public bool NeuralVoiceAutoInstall { get; set; } = true;
+    /// <summary>Instant local commands: short English commands ("open Spotify", "next song", "volume up", "stop") are
+    /// recognised on this PC (Whisper tiny, about 116 MB downloaded once) and done before the cloud model answers.</summary>
+    public bool FastCommands { get; set; } = true;
     /// <summary>"auto" picks the newest available Flash-Lite text model from the models list.</summary>
     public string WorkerModel { get; set; } = "auto";
     /// <summary>Used for cheap internal jobs (session summaries). "auto" = same as worker.</summary>

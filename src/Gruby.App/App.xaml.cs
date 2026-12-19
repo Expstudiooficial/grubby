@@ -29,6 +29,7 @@ public partial class App : System.Windows.Application
     private EventWaitHandle? _showEvent;
     private GrubyHost? _host;
     private Gruby.Voice.SherpaNeuralVoice? _neural;
+    private Gruby.Voice.SherpaLocalAsr? _localAsr;
     private TrayIcon? _tray;
     private OverlayWindow? _overlay;
     private DashboardWindow? _dashboard;
@@ -69,6 +70,11 @@ public partial class App : System.Windows.Application
             notice: m => _host?.Brain.Notify(m),
             autoInstall: () => _host?.Settings.Current.NeuralVoiceAutoInstall ?? false);
         _neural = neural;
+        // Instant local commands ("open Spotify", "next song"): small on-device recognizer, fetched once on first use.
+        var localAsr = new Gruby.Voice.SherpaLocalAsr(Path.Combine(paths.LocalDir, "models"), new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(30) },
+            notice: m => _host?.Brain.Notify(m),
+            autoInstall: () => _host?.Settings.Current.FastCommands ?? false);
+        _localAsr = localAsr;
         _host = new GrubyHost(paths, new PlatformServices
         {
             SecretStore = new DpapiSecretStore(Path.Combine(paths.LocalDir, "secrets")),
@@ -86,6 +92,7 @@ public partial class App : System.Windows.Application
             Cursor = new GhostCursor(Dispatcher),
             SingingVoice = new SapiVoiceRenderer(), SoundPlayer = new NAudioSoundPlayer(),
             NeuralVoice = neural,
+            LocalSpeech = localAsr,
             EmbeddedApiKey = EmbeddedKey.Get,
         });
         var host = _host;
@@ -189,6 +196,7 @@ public partial class App : System.Windows.Application
             _tray?.Dispose();
             if (_host is not null) await _host.DisposeAsync();
             _neural?.Dispose();
+            _localAsr?.Dispose();
         }
         catch (Exception ex) { Log.Error("app", "Shutdown error", ex); }
         Shutdown();

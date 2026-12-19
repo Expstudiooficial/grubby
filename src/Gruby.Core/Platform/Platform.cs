@@ -352,6 +352,16 @@ public static class TextTarget
     }
 }
 
+/// <summary>On-device speech recognition for short spoken commands (no network once its model is installed).
+/// Input: 16 kHz mono 16-bit PCM of one utterance.</summary>
+public interface ILocalSpeechRecognizer
+{
+    bool IsReady { get; }
+    /// <summary>Start the one-time model download/load in the background if allowed. Returns at once.</summary>
+    void Prepare();
+    Task<string?> RecognizeAsync(byte[] pcm16k, CancellationToken ct);
+}
+
 /// <summary>A local neural text-to-speech voice (runs on this PC, no quota). Output: 24 kHz mono 16-bit PCM.</summary>
 public interface INeuralVoice
 {

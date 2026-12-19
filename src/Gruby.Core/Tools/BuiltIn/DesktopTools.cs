@@ -1051,6 +1051,7 @@ public static partial class DesktopTools
     private static async Task<ToolResult> App(DesktopContext d, JsonObject a, ToolContext ctx)
     {
         var name = a.Str("name").Trim();
+        bool handsOn = d.Settings().HandsOn && !ctx.Caller.IsFast; // the fast path never types or moves the cursor
         switch (a.Str("action"))
         {
             case "find":
@@ -1060,7 +1061,7 @@ public static partial class DesktopTools
                 bool isUrl = Uri.TryCreate(name, UriKind.Absolute, out var u) && (u.Scheme is "http" or "https" or "mailto");
                 if (!isUrl && AppLink(name) is { } link) // spotify:search:avicii, ms-settings:display …
                 {
-                    if (d.Settings().HandsOn) await ShowOffAsync(d, ctx, "Opening " + link.Split(':')[0]);
+                    if (handsOn) await ShowOffAsync(d, ctx, "Opening " + link.Split(':')[0]);
                     return d.Apps!.OpenWithDefault(link) ? ToolResult.Success(new JsonObject { ["opened"] = link, ["note"] = "Look at the screen to continue (e.g. mouse text=… to press play)." })
                                                         : ToolResult.Fail("That app doesn't seem to be installed (Windows couldn't open its link).");
                 }
@@ -1075,9 +1076,9 @@ public static partial class DesktopTools
                         if (await ctx.RequireAsync("app", RiskLevel.High, $"Run {full}") is { } denied) return denied;
                     name = full;
                 }
-                if (isUrl && d.Settings().HandsOn && !name.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
+                if (isUrl && handsOn && !name.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
                     && await BrowseVisiblyAsync(d, ctx, name, "Going to " + Short(name)) is { } shownUrl) return shownUrl;
-                if (d.Settings().HandsOn) await ShowOffAsync(d, ctx, "Opening " + Short(Path.GetFileName(name.TrimEnd('\\', '/')) is { Length: > 0 } fn ? fn : name));
+                if (handsOn) await ShowOffAsync(d, ctx, "Opening " + Short(Path.GetFileName(name.TrimEnd('\\', '/')) is { Length: > 0 } fn ? fn : name));
                 return d.Apps!.OpenWithDefault(name) ? ToolResult.Success(new JsonObject { ["opened"] = name }) : ToolResult.Fail("Windows couldn't open it.");
             }
             default:
@@ -1085,7 +1086,7 @@ public static partial class DesktopTools
                 if (d.Settings().BlockedApplications.Any(b => name.Contains(b, StringComparison.OrdinalIgnoreCase)))
                     return ToolResult.Fail("That application is blocked in Gruby's settings.");
                 // Hands-on mode: open it like a person would, through Windows search, so the user sees it happen.
-                if (d.Settings().HandsOn && a.StrOrNull("args") is null && LooksLikeAppName(name) && d.Input is not null && d.Windows is not null)
+                if (handsOn && a.StrOrNull("args") is null && LooksLikeAppName(name) && d.Input is not null && d.Windows is not null)
                     if (await LaunchViaSearchAsync(d, ctx, name) is { } shown) return shown;
                 var (ok, msg, pid) = await d.Apps!.LaunchAsync(name, a.StrOrNull("args"), ctx.CancellationToken);
                 return ok ? ToolResult.Success(new JsonObject { ["launched"] = msg, ["pid"] = pid }) : ToolResult.Fail(msg);

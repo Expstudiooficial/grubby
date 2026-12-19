@@ -44,6 +44,8 @@ public sealed class PlatformServices
     public Func<ILiveTransport>? LiveTransportFactory { get; init; }
     /// <summary>Bundled offline neural voice (optional): Gruby's voice when the Gemini voice is out of quota or off.</summary>
     public INeuralVoice? NeuralVoice { get; init; }
+    /// <summary>Local speech recognition for instant commands ("open Spotify", "next song").</summary>
+    public ILocalSpeechRecognizer? LocalSpeech { get; init; }
     public HttpMessageHandler? HttpHandler { get; init; }
 }
 
@@ -211,7 +213,7 @@ public sealed class GrubyHost : IAsyncDisposable
             () => Settings.Current.Provider == AiProvider.OpenAI ? GetOpenAiKey() : GetApiKey(),
             () => ActiveBrainModel ?? ResolvedLiveModel ?? Settings.Current.LiveModel,
             platform.Microphone, platform.Speaker, platform.WakeWord, platform.Input, transport, Ledger,
-            SummarizeAsync);
+            SummarizeAsync) { LocalSpeech = platform.LocalSpeech };
         BrainLadder.Switched += (from, to, why) => Brain.Notify(to is null
             ? $"🧠 {from}: {why}. Switching to Gemini Live until it's back."
             : $"🧠 {from}: {why}. {to} takes over.", NoticeKind.Warning);

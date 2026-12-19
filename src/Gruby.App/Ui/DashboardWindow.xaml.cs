@@ -652,6 +652,8 @@ public partial class DashboardWindow : Window
         Number(p, "…otherwise end after silence (s)", e.SessionIdleTimeoutSeconds, v => e.SessionIdleTimeoutSeconds = v);
         Slider(p, "Pause before Gruby answers (s): raise it if he cuts you off", 0.5, 3, e.PauseBeforeReplyMs / 1000.0, v => e.PauseBeforeReplyMs = (int)Math.Round(v * 1000));
         Check(p, "Save tokens: only send audio while I'm actually talking", e.SaveTokensWhenSilent, v => e.SaveTokensWhenSilent = v);
+        Check(p, "⚡ Instant commands: “open Spotify”, “next song”, “volume up”, “stop” happen right away, heard on this PC (English, about 116 MB once)",
+            e.FastCommands, v => e.FastCommands = v);
         Check(p, "Let Gruby chime in on his own (jokes, tips, questions) when it's quiet", e.ProactiveComments, v => e.ProactiveComments = v);
         Number(p, "…at most once every (s)", e.ProactiveIntervalSeconds, v => e.ProactiveIntervalSeconds = v);
         Check(p, "…and let him do small helpful things on his own (dismiss popups, skip ads…; never anything risky)", e.ProactiveActions, v => e.ProactiveActions = v);

@@ -22,6 +22,10 @@ public enum ToolAudience
 public sealed record ToolCaller(string Id, ToolAudience Audience)
 {
     public static readonly ToolCaller Live = new("live", ToolAudience.Live);
+    /// <summary>Gruby's local fast path (a command recognised on this PC, done before the model answers). Same tools and
+    /// safety checks as Live, but never the slow hands-on show (no typing into Windows search, no cursor).</summary>
+    public static readonly ToolCaller Fast = new("fast", ToolAudience.Live);
+    public bool IsFast => Id == "fast";
     public static ToolCaller Task(string taskId) => new("task:" + taskId, ToolAudience.Worker);
     public bool IsWorker => Audience == ToolAudience.Worker;
 }

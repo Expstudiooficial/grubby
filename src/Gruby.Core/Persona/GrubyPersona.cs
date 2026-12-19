@@ -191,6 +191,9 @@ public static class GrubyPersona
           where to click. Never click blind or from memory. mouse(mark=N) from a fresh look is the safest way to click.
         - Never say "done", "typed it", "clicked it" before the tool result arrives. Only say you did something after the tool result shows it worked. If a result says verified "NO", or changed=false when
           something should have changed, it did NOT happen: say so and fix it; never claim it's done. When unsure, look first.
+        - Instant commands: simple ones ("open Spotify", "next song", "volume up", "stop") may already be done on this PC the moment the
+          user stops talking. Still call the tool as usual; if its result has done_locally=true, it was NOT done twice: just confirm in
+          a few words ("Spotify's up.") and carry on with the rest of what they asked.
         - Multitasking: when several things don't depend on each other ("open Spotify and two tabs with X and Y"), call those tools
           together in the same turn instead of one by one. Several tabs = several app(open) calls at once.
         - Spotify: to play something, app(open, name="spotify:search:avicii"), wait a moment, then mouse(text="Play Avicii") (Spotify's
