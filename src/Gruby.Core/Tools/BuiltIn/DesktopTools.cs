@@ -51,7 +51,10 @@ public sealed class DesktopContext
         return video ?? look;
     }
     /// <summary>The numbered marks from the caller's latest look(mode=marks): mouse(mark=N) clicks exactly there.</summary>
-    internal sealed record MarkSet(DateTimeOffset Time, long Window, ScreenRect Area, ScreenRect WindowBounds, Dictionary<int, Gruby.Core.Imaging.ScreenMark> Marks);
+    /// <remarks>Gray (GrayW×GrayH) is a grayscale capture of Area from the same look, kept locally (never sent anywhere):
+    /// right before a mark is used, its spot is compared with the screen as it is now.</remarks>
+    internal sealed record MarkSet(DateTimeOffset Time, long Window, ScreenRect Area, ScreenRect WindowBounds, Dictionary<int, Gruby.Core.Imaging.ScreenMark> Marks,
+        byte[]? Gray = null, int GrayW = 0, int GrayH = 0, bool Behind = false);
     internal readonly ConcurrentDictionary<string, MarkSet> LastMarks = new();
     /// <summary>Element id → screen bounds from the caller's latest look(mode=elements).</summary>
     internal readonly ConcurrentDictionary<string, Dictionary<int, ScreenRect>> LastElements = new();
@@ -440,7 +443,7 @@ public static partial class DesktopTools
             {
                 d.LastObservation[ctx.Caller.Id] = prev with { Time = now };
                 d.LastMarks[ctx.Caller.Id] = prevMarks with { Time = now };
-                return ToolResult.Success(new JsonObject { ["unchanged"] = $"Same screen as your previous look: marks 1-{prevMarks.Marks.Count} are still valid." });
+                return ToolResult.Success(new JsonObject { ["unchanged"] = $"Same screen as your previous look: marks {string.Join(", ", NumberRanges(prevMarks.Marks.Keys))} are still valid." });
             }
             // accessibility: the window itself (or the one in front, when looking at a whole screen)
             IReadOnlyList<UiElementInfo> els = Array.Empty<UiElementInfo>();
@@ -450,18 +453,24 @@ public static partial class DesktopTools
             // pixels: what accessibility doesn't expose
             int aw = Math.Clamp(area.Width, 16, 800), ah = Math.Clamp((int)((long)area.Height * aw / Math.Max(1, area.Width)), 16, 800);
             var detected = new List<ScreenRect>();
+            byte[]? gray = null;
             try
             {
-                var gray = behind ? d.Screen.WindowThumbnail(w!.Handle, area, aw, ah) : d.Screen.Thumbnail(area, aw, ah);
+                gray = behind ? d.Screen.WindowThumbnail(w!.Handle, area, aw, ah) : d.Screen.Thumbnail(area, aw, ah);
                 var red = behind ? new List<ScreenRect>() : d.Redactions();
                 detected = ScreenMarks.ToScreen(ScreenMarks.Detect(gray, aw, ah), aw, ah, area)
                     .Where(b => !red.Any(r => !r.Intersect(b).IsEmpty)).ToList();
             }
             catch (Exception ex) { Log.Warn("marks", "detector: " + ex.Message); }
             var marks = ScreenMarks.Build(area, els, detected);
+            // same window, looked at recently: the same button keeps its number, new things get fresh numbers
+            if (d.LastMarks.TryGetValue(ctx.Caller.Id, out var before) && before.Window == handle && before.Area == area
+                && now - before.Time < StableMarksFor)
+                marks = ScreenMarks.Renumber(marks, before.Marks.Values);
             var drawn = marks.Count > 0 ? d.Screen.DrawMarks(img, marks, s.JpegQuality) : null;
             d.LastObservation[ctx.Caller.Id] = new DesktopContext.Observation(area, img.Width, img.Height, thumb, now, handle);
-            d.LastMarks[ctx.Caller.Id] = new DesktopContext.MarkSet(now, handle, area, winBounds, marks.ToDictionary(m => m.Number));
+            d.LastMarks[ctx.Caller.Id] = new DesktopContext.MarkSet(now, handle, area, winBounds, marks.ToDictionary(m => m.Number),
+                gray is not null && gray.Length == aw * ah ? gray : null, aw, ah, behind);
             var list = new StringBuilder();
             var spots = new List<int>();
             foreach (var m in marks)
@@ -477,7 +486,9 @@ public static partial class DesktopTools
             {
                 ["shows"] = img.Description,
                 ["marks"] = UntrustedContent.Wrap("screen-marks", list.Length == 0 ? "(nothing clickable found; use x,y or box)" : list.ToString(), 7_000),
-                ["click"] = "mouse(mark=N) clicks the exact center of box N. Typing into a field: mouse(mark=N), then keyboard(type).",
+                ["click"] = "mouse(mark=N) clicks the exact center of box N. Typing into a field: mouse(mark=N), then keyboard(type). " +
+                            "The same thing keeps its number in later looks, and every mark click first re-checks that spot, so you can " +
+                            "click several marks from one look; if the screen changed there, the click is refused and you look again.",
             };
             if (w is not null) info["window"] = $"{w.Title} ({w.ProcessName}){(behind ? " [behind the user's window: you can still work in it]" : "")}";
             if (drawn is null) info["note"] = "Numbers couldn't be drawn on the picture; use the list (@x,y = position in the picture).";
@@ -492,11 +503,49 @@ public static partial class DesktopTools
     internal static (ScreenMark? mark, string? error) MarkFor(DesktopContext d, string caller, int n)
     {
         if (!d.LastMarks.TryGetValue(caller, out var set)) return (null, "No marks yet: look first (look shows numbers on everything), then mouse(mark=N).");
-        if (LookGate(set.Time, DateTimeOffset.Now) is { } stale) return (null, stale);
+        var now = DateTimeOffset.Now;
         if (set.Window != 0 && d.Windows?.Get(set.Window) is { } win && win.Bounds != set.WindowBounds)
             return (null, "That window moved or resized since your look: look again, the numbers changed.");
-        if (!set.Marks.TryGetValue(n, out var m)) return (null, $"There's no mark {n} in your latest look (1-{set.Marks.Count}). Look again.");
+        if (!set.Marks.TryGetValue(n, out var m))
+            return (null, $"There's no mark {n} in your latest look (it has {string.Join(", ", NumberRanges(set.Marks.Keys))}). Look again.");
+        // Look again right now, just at this spot: if it looks the same as in the look, the number still means that thing
+        // (and an older look is fine); if it changed (new page, scrolled, a dialog on top), refuse instead of clicking blind.
+        bool? spotSame = SpotStillSame(d, set, m);
+        if (spotSame == false)
+            return (null, $"Mark {n} ({(m.Label.Length > 0 ? m.Label : m.Kind)}) looks different now than in your look: the screen changed there. " +
+                          "Look again and use the new number.");
+        var maxAge = spotSame == true ? StableMarksFor : LookFreshFor;
+        if (now - set.Time > maxAge) return (null, LookGate(set.Time, now) ?? "Your look is old: look again first.");
         return (m, null);
+    }
+
+    /// <summary>How long marks stay usable when a fresh check shows their spot unchanged (and how long numbers stay stable).</summary>
+    internal static readonly TimeSpan StableMarksFor = TimeSpan.FromMinutes(3);
+
+    /// <summary>True: the mark's spot looks as it did in the look. False: it changed. Null: couldn't check.</summary>
+    private static bool? SpotStillSame(DesktopContext d, DesktopContext.MarkSet set, ScreenMark m)
+    {
+        if (set.Gray is null || d.Screen is null || set.GrayW <= 0 || set.GrayH <= 0) return null;
+        try
+        {
+            var now = set.Behind ? d.Screen.WindowThumbnail(set.Window, set.Area, set.GrayW, set.GrayH)
+                                 : d.Screen.Thumbnail(set.Area, set.GrayW, set.GrayH);
+            if (now.Length != set.GrayW * set.GrayH) return null;
+            return !ScreenMarks.SpotChanged(set.Gray, now, set.GrayW, set.GrayH, set.Area, m.Box);
+        }
+        catch (Exception ex) { Log.Warn("marks", "spot check: " + ex.Message); return null; }
+    }
+
+    private static IEnumerable<string> NumberRanges(IEnumerable<int> numbers)
+    {
+        var sorted = numbers.OrderBy(x => x).ToList();
+        for (int i = 0; i < sorted.Count;)
+        {
+            int j = i;
+            while (j + 1 < sorted.Count && sorted[j + 1] == sorted[j] + 1) j++;
+            yield return i == j ? sorted[i].ToString() : $"{sorted[i]}-{sorted[j]}";
+            i = j + 1;
+        }
     }
 
     private static Task<ToolResult> LookElements(DesktopContext d, JsonObject a, ToolContext ctx) => Task.Run(() =>

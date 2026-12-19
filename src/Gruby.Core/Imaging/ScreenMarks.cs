@@ -78,6 +78,68 @@ public static class ScreenMarks
         return marks;
     }
 
+    /// <summary>
+    /// Stable numbers: a mark that is the same thing as one in the previous look (same kind and label, same place) keeps
+    /// its number; new things get numbers that were never used in this window, so an old number can't land on a new thing.
+    /// Falls back to plain reading order when numbers would pass <paramref name="maxNumber"/>.
+    /// </summary>
+    public static List<ScreenMark> Renumber(List<ScreenMark> fresh, IReadOnlyCollection<ScreenMark> previous, int maxNumber = 999)
+    {
+        if (previous.Count == 0 || fresh.Count == 0) return fresh;
+        var used = new HashSet<int>();
+        var numbers = new int[fresh.Count];
+        for (int i = 0; i < fresh.Count; i++)
+        {
+            var f = fresh[i];
+            ScreenMark? best = null;
+            double bestScore = 0;
+            foreach (var p in previous)
+            {
+                if (used.Contains(p.Number) || p.Kind != f.Kind || !string.Equals(p.Label, f.Label, StringComparison.OrdinalIgnoreCase)) continue;
+                double ov = Overlap(p.Box, f.Box);
+                double sizeRatio = (double)Math.Min(Area(p.Box), Area(f.Box)) / Math.Max(1L, Math.Max(Area(p.Box), Area(f.Box)));
+                double need = f.Label.Length > 0 ? 0.6 : 0.8; // unlabeled spots must sit in nearly the same place
+                if (ov >= need && sizeRatio >= 0.5 && ov + sizeRatio > bestScore) { best = p; bestScore = ov + sizeRatio; }
+            }
+            if (best is not null) { numbers[i] = best.Number; used.Add(best.Number); }
+        }
+        int next = previous.Max(p => p.Number) + 1;
+        for (int i = 0; i < fresh.Count; i++)
+        {
+            if (numbers[i] != 0) continue;
+            while (used.Contains(next)) next++;
+            numbers[i] = next; used.Add(next);
+        }
+        if (numbers.Max() > maxNumber) return fresh;
+        return fresh.Select((m, i) => m with { Number = numbers[i] }).ToList();
+    }
+
+    /// <summary>
+    /// Did the picture under <paramref name="box"/> change between two grayscale captures of <paramref name="area"/>?
+    /// Used right before clicking a mark: if its spot looks different now, the number may point at something else.
+    /// </summary>
+    public static bool SpotChanged(byte[] before, byte[] after, int w, int h, ScreenRect area, ScreenRect box)
+    {
+        if (w <= 0 || h <= 0 || before.Length != w * h || after.Length != w * h || area.Width <= 0 || area.Height <= 0) return true;
+        int x0 = Math.Clamp((int)((long)(box.X - area.X) * w / area.Width) - 1, 0, w - 1);
+        int y0 = Math.Clamp((int)((long)(box.Y - area.Y) * h / area.Height) - 1, 0, h - 1);
+        int x1 = Math.Clamp((int)Math.Ceiling((double)(box.Right - area.X) * w / area.Width) + 1, x0 + 1, w);
+        int y1 = Math.Clamp((int)Math.Ceiling((double)(box.Bottom - area.Y) * h / area.Height) + 1, y0 + 1, h);
+        long sum = 0; int big = 0, n = 0;
+        for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++)
+            {
+                int d = Math.Abs(before[y * w + x] - after[y * w + x]);
+                sum += d; n++;
+                if (d > 48) big++;
+            }
+        if (n == 0) return false;
+        // a hover tint or caret blink stays under these; a different button, text or scrolled content doesn't
+        return (double)sum / n > 18 || (double)big / n > 0.1;
+    }
+
+    private static long Area(ScreenRect r) => (long)r.Width * r.Height;
+
     /// <summary>Intersection over the smaller box (1 = one is inside the other).</summary>
     public static double Overlap(ScreenRect a, ScreenRect b)
     {
