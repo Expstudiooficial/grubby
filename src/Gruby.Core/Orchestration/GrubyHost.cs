@@ -175,6 +175,20 @@ public sealed class GrubyHost : IAsyncDisposable
         Func<ILiveTransport> transport = () =>
         {
             var st = Settings.Current;
+            if (st.Provider == AiProvider.OpenAI)
+            {
+                ActiveBrainModel = st.OpenAiLiveModel;
+                return new Gruby.Core.OpenAi.OpenAiLiveTransport(new Gruby.Core.OpenAi.OpenAiLiveOptions
+                {
+                    ApiKey = GetOpenAiKey,
+                    LiveModel = () => Settings.Current.OpenAiLiveModel,
+                    BrainModel = () => Settings.Current.OpenAiBrainModel,
+                    Voice = () => Settings.Current.OpenAiVoice,
+                    SpeechEagerness = () => Settings.Current.OpenAiSpeechEagerness,
+                    Socket = liveTransport,
+                    Report = (kind, text) => Diagnostics[kind] = $"{DateTime.Now:HH:mm:ss} {text}",
+                });
+            }
             if (st.Brain == BrainMode.Cascade && BrainLadder.Current is { } brainModel)
             {
                 ActiveBrainModel = brainModel;
@@ -193,7 +207,8 @@ public sealed class GrubyHost : IAsyncDisposable
             ActiveBrainModel = ResolvedLiveModel ?? st.LiveModel;
             return liveTransport();
         };
-        Brain = new GrubyBrain(() => Settings.Current, Tools, Tasks, Memory, Usage, KillSwitch, Lease, GetApiKey,
+        Brain = new GrubyBrain(() => Settings.Current, Tools, Tasks, Memory, Usage, KillSwitch, Lease,
+            () => Settings.Current.Provider == AiProvider.OpenAI ? GetOpenAiKey() : GetApiKey(),
             () => ActiveBrainModel ?? ResolvedLiveModel ?? Settings.Current.LiveModel,
             platform.Microphone, platform.Speaker, platform.WakeWord, platform.Input, transport, Ledger,
             SummarizeAsync);
@@ -395,9 +410,50 @@ public sealed class GrubyHost : IAsyncDisposable
         return (null, ApiKeySource.None);
     }
 
+    public const string OpenAiKeySecretName = "openai_api_key";
+
+    /// <summary>The user's own OpenAI key (DPAPI-encrypted), else OPENAI_API_KEY. Never embedded in a build.</summary>
+    public string? GetOpenAiKey()
+    {
+        var user = Platform.SecretStore.Get(OpenAiKeySecretName);
+        if (!string.IsNullOrWhiteSpace(user)) return user.Trim();
+        var env = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+        return string.IsNullOrWhiteSpace(env) ? null : env.Trim();
+    }
+
+    public void SetUserOpenAiKey(string? key) =>
+        Platform.SecretStore.Set(OpenAiKeySecretName, string.IsNullOrWhiteSpace(key) ? null : key.Trim());
+
     public void SetUserApiKey(string? key) => Platform.SecretStore.Set(ApiKeySecretName, string.IsNullOrWhiteSpace(key) ? null : key.Trim());
 
     /// <summary>Validates a key by listing models (cheap, no generation quota used).</summary>
+    /// <summary>Checks an OpenAI key with the free model list (no tokens used) and says whether the chosen models are on it.</summary>
+    public async Task<(bool ok, string message)> ValidateOpenAiKeyAsync(string key, CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.openai.com/v1/models");
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key.Trim());
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(20));
+            using var resp = await _http.SendAsync(req, cts.Token).ConfigureAwait(false);
+            var body = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            if ((int)resp.StatusCode is 401 or 403) return (false, "OpenAI says this key isn't valid (or has no access).");
+            if (!resp.IsSuccessStatusCode) return (false, $"OpenAI answered {(int)resp.StatusCode}. Try again in a moment.");
+            var ids = (JsonNode.Parse(body)?["data"] as JsonArray)?.Select(m => m?["id"]?.GetValue<string>()).OfType<string>().ToHashSet()
+                      ?? new HashSet<string>();
+            var st = Settings.Current;
+            var missing = new[] { st.OpenAiLiveModel, st.OpenAiBrainModel }.Where(m => !ids.Contains(m)).ToList();
+            return (true, missing.Count == 0
+                ? $"Key works ✓ · {st.OpenAiLiveModel} and {st.OpenAiBrainModel} are available."
+                : $"Key works ✓, but this key doesn't list: {string.Join(", ", missing)}.");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            return (false, "Couldn't reach OpenAI: " + ex.Message);
+        }
+    }
+
     public async Task<(bool ok, string message)> ValidateKeyAsync(string key, CancellationToken ct)
     {
         var probe = new GeminiRestClient(_http, () => key);

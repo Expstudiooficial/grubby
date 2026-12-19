@@ -143,12 +143,16 @@ public partial class DashboardWindow : Window
     private void UpdateHeader()
     {
         var (key, src) = _host.GetApiKeyWithSource();
+        var openAi = _host.Settings.Current.Provider == AiProvider.OpenAI;
+        if (openAi) { key = _host.GetOpenAiKey(); }
         var b = _host.Brain;
-        HeaderStatus.Text = $"{(key is null ? "no API key yet" : "key: " + src)} · live {_host.ResolvedLiveModel ?? _host.Settings.Current.LiveModel} · worker {_host.ResolveWorkerModel()}";
+        HeaderStatus.Text = openAi
+            ? $"{(key is null ? "no OpenAI key yet" : "OpenAI")} · live {_host.Settings.Current.OpenAiLiveModel} · brain {_host.Settings.Current.OpenAiBrainModel}"
+            : $"{(key is null ? "no API key yet" : "key: " + src)} · live {_host.ResolvedLiveModel ?? _host.Settings.Current.LiveModel} · worker {_host.ResolveWorkerModel()}";
         var running = _host.Tasks.Active().Count;
         if (key is null)
         {
-            StatusText.Text = "Needs an API key"; StatusSub.Text = "Settings → Gemini API key";
+            StatusText.Text = "Needs an API key"; StatusSub.Text = openAi ? "Settings → AI provider → OpenAI key" : "Settings → Gemini API key";
             SetStatus((Brush)FindResource("Warn"), false);
         }
         else if (b.IsActive)
@@ -559,6 +563,34 @@ public partial class DashboardWindow : Window
             SettingsStatus.Text = msg;
         };
         clear.Click += (_, _) => { _host.SetUserApiKey(null); SettingsStatus.Text = "Your key was removed."; BuildSettings(); };
+
+        p = Section("AI provider");
+        Hint(p, "Gemini is the default. OpenAI uses your own OpenAI key: GPT-Live does the talking and hands real work " +
+                "(clicks, apps, looking at the screen) to a smarter backend model. OpenAI bills that key: GPT-Live is about " +
+                "$0.05 per active minute plus the backend's tokens. Nothing changes unless you pick OpenAI here.");
+        Combo(p, "Talk with", new[] { "Gemini", "OpenAI" }, e.Provider.ToString(), v => e.Provider = v == "OpenAI" ? AiProvider.OpenAI : AiProvider.Gemini);
+        Combo(p, "OpenAI voice model", new[] { "gpt-live-1.2" }, e.OpenAiLiveModel, v => e.OpenAiLiveModel = v, editable: true);
+        Combo(p, "OpenAI brain (does the work)", new[] { "gpt-6.1-terra", "gpt-6.3-astra" }, e.OpenAiBrainModel, v => e.OpenAiBrainModel = v, editable: true);
+        Combo(p, "OpenAI voice", new[] { "marin", "willow", "stone", "halo", "quartz", "pearl", "beacon", "cinder" }, e.OpenAiVoice, v => e.OpenAiVoice = v, editable: true);
+        Combo(p, "How fast he jumps in", new[] { "high", "medium", "low" }, e.OpenAiSpeechEagerness, v => e.OpenAiSpeechEagerness = v);
+        Hint(p, _host.GetOpenAiKey() is null ? "No OpenAI key yet (platform.openai.com → API keys)." : "OpenAI key saved (encrypted with Windows DPAPI).");
+        var oaRow = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var oaTest = new Button { Content = "Save & test key" };
+        var oaClear = new Button { Content = "Remove", Margin = new Thickness(0) };
+        DockPanel.SetDock(oaClear, Dock.Right); DockPanel.SetDock(oaTest, Dock.Right);
+        var oaBox = new PasswordBox { Margin = new Thickness(0, 0, 6, 0) };
+        oaRow.Children.Add(oaClear); oaRow.Children.Add(oaTest); oaRow.Children.Add(oaBox);
+        p.Children.Add(oaRow);
+        oaTest.Click += async (_, _) =>
+        {
+            var k = oaBox.Password.Trim();
+            if (k.Length == 0) return;
+            SettingsStatus.Text = "Testing OpenAI key (free check, no tokens)…";
+            var (ok, msg) = await _host.ValidateOpenAiKeyAsync(k, CancellationToken.None);
+            if (ok) { _host.SetUserOpenAiKey(k); oaBox.Clear(); }
+            SettingsStatus.Text = msg;
+        };
+        oaClear.Click += (_, _) => { _host.SetUserOpenAiKey(null); SettingsStatus.Text = "Your OpenAI key was removed."; BuildSettings(); };
 
         p = Section("Startup");
         Check(p, "Start Gruby automatically when Windows starts (quietly in the background, listening for “Hey Gruby”)", e.StartWithWindows, v => e.StartWithWindows = v);

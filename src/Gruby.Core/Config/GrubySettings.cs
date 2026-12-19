@@ -59,6 +59,14 @@ public sealed class GrubySettings
     /// <summary>How hard the brain thinks: auto (light, more after a step fails), low = Fast, medium = Balanced, high = Deep,
     /// xhigh (Hydrogen only; others get high).</summary>
     public string BrainThinking { get; set; } = "auto";
+    /// <summary>Which company's models Gruby talks with. Gemini stays the default; OpenAI needs the user's own OpenAI key.</summary>
+    public AiProvider Provider { get; set; } = AiProvider.Gemini;
+    /// <summary>OpenAI voice model (GPT-Live) and the backend it hands work to. IDs from developers.openai.com (Dec 2026).</summary>
+    public string OpenAiLiveModel { get; set; } = "gpt-live-1.2";
+    public string OpenAiBrainModel { get; set; } = "gpt-6.1-terra";
+    public string OpenAiVoice { get; set; } = "marin";
+    /// <summary>low | medium | high: how quickly GPT-Live jumps in.</summary>
+    public string OpenAiSpeechEagerness { get; set; } = "high";
     /// <summary>Gruby's voice in Cascade mode: a Gemini TTS model using the same prebuilt voices as Live (<see cref="Voice"/>).
     /// When it's out of quota, the Windows voice speaks instead.</summary>
     public string SpeechModel { get; set; } = "gemini-3.8-flash-lite-tts";
@@ -257,6 +265,12 @@ public sealed class GrubySettings
         if (BrainModels.Count == 0) BrainModels = new() { "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite" };
         BrainThinking = (BrainThinking ?? "").Trim().ToLowerInvariant();
         if (BrainThinking is not ("auto" or "low" or "medium" or "high" or "xhigh")) BrainThinking = "auto";
+        if (string.IsNullOrWhiteSpace(OpenAiLiveModel)) OpenAiLiveModel = "gpt-live-1.2";
+        if (string.IsNullOrWhiteSpace(OpenAiBrainModel)) OpenAiBrainModel = "gpt-6.1-terra";
+        if (string.IsNullOrWhiteSpace(OpenAiVoice)) OpenAiVoice = "marin";
+        OpenAiLiveModel = OpenAiLiveModel.Trim(); OpenAiBrainModel = OpenAiBrainModel.Trim(); OpenAiVoice = OpenAiVoice.Trim().ToLowerInvariant();
+        OpenAiSpeechEagerness = (OpenAiSpeechEagerness ?? "").Trim().ToLowerInvariant();
+        if (OpenAiSpeechEagerness is not ("low" or "medium" or "high")) OpenAiSpeechEagerness = "high";
         VoiceOutput ??= CloudVoice ? VoiceOutputMode.Auto : VoiceOutputMode.OfflineOnly;
         CloudVoice = VoiceOutput != VoiceOutputMode.OfflineOnly;
         if (string.IsNullOrWhiteSpace(SpeechModel)) SpeechModel = "gemini-3.8-flash-lite-tts";
@@ -269,6 +283,8 @@ public enum BrainMode { Cascade, Live }
 
 /// <summary>Auto: Gemini voice, offline when it fails (and for a while if it keeps failing). CloudPreferred: always tries
 /// the Gemini voice first. OfflinePreferred: offline first. OfflineOnly: never uses voice quota.</summary>
+public enum AiProvider { Gemini, OpenAI }
+
 public enum VoiceOutputMode { Auto, CloudPreferred, OfflinePreferred, OfflineOnly }
 
 /// <summary>Three-way merge for the settings form: copies only the properties the user changed in the form.</summary>
