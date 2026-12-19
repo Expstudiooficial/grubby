@@ -56,13 +56,18 @@ public sealed class GrubySettings
     public BrainMode Brain { get; set; } = BrainMode.Cascade;
     /// <summary>Brain models in order of preference (verified in Google's model docs on 2026-12-18).</summary>
     public List<string> BrainModels { get; set; } = new() { "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite" };
-    /// <summary>How hard the brain thinks before answering: low (fastest replies), medium, high.</summary>
-    public string BrainThinking { get; set; } = "low";
+    /// <summary>How hard the brain thinks: auto (light, more after a step fails), low = Fast, medium = Balanced, high = Deep,
+    /// xhigh (Hydrogen only; others get high).</summary>
+    public string BrainThinking { get; set; } = "auto";
     /// <summary>Gruby's voice in Cascade mode: a Gemini TTS model using the same prebuilt voices as Live (<see cref="Voice"/>).
     /// When it's out of quota, the Windows voice speaks instead.</summary>
     public string SpeechModel { get; set; } = "gemini-3.8-flash-lite-tts";
     /// <summary>Speak with the Gemini voice (true) or always with the offline voice (false: no voice quota used at all).</summary>
     public bool CloudVoice { get; set; } = true;
+    /// <summary>Which voice speaks (null = from <see cref="CloudVoice"/> in older settings).</summary>
+    public VoiceOutputMode? VoiceOutput { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public VoiceOutputMode EffectiveVoiceOutput => VoiceOutput ?? (CloudVoice ? VoiceOutputMode.Auto : VoiceOutputMode.OfflineOnly);
     /// <summary>Offline neural voice (Kokoro, Apache-2.0) used when the cloud voice is off or resting.
     /// Speaker id in the Kokoro v1.0 voice list (18 = am_puck). Slovak text uses the Piper sk_SK voice.</summary>
     public int NeuralVoiceSpeaker { get; set; } = 18;
@@ -250,7 +255,10 @@ public sealed class GrubySettings
         if (string.IsNullOrWhiteSpace(Voice)) Voice = "Puck";
         BrainModels = (BrainModels ?? new()).Where(m => !string.IsNullOrWhiteSpace(m)).Select(m => m.Trim()).Distinct().ToList();
         if (BrainModels.Count == 0) BrainModels = new() { "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite" };
-        if (BrainThinking is not ("low" or "medium" or "high")) BrainThinking = "low";
+        BrainThinking = (BrainThinking ?? "").Trim().ToLowerInvariant();
+        if (BrainThinking is not ("auto" or "low" or "medium" or "high" or "xhigh")) BrainThinking = "auto";
+        VoiceOutput ??= CloudVoice ? VoiceOutputMode.Auto : VoiceOutputMode.OfflineOnly;
+        CloudVoice = VoiceOutput != VoiceOutputMode.OfflineOnly;
         if (string.IsNullOrWhiteSpace(SpeechModel)) SpeechModel = "gemini-3.8-flash-lite-tts";
         if (NeuralVoiceSpeaker is < 0 or > 53) NeuralVoiceSpeaker = 18;
         if (float.IsNaN(NeuralVoiceSpeed) || NeuralVoiceSpeed < 0.6f || NeuralVoiceSpeed > 1.6f) NeuralVoiceSpeed = 1.0f;
@@ -258,6 +266,10 @@ public sealed class GrubySettings
 }
 
 public enum BrainMode { Cascade, Live }
+
+/// <summary>Auto: Gemini voice, offline when it fails (and for a while if it keeps failing). CloudPreferred: always tries
+/// the Gemini voice first. OfflinePreferred: offline first. OfflineOnly: never uses voice quota.</summary>
+public enum VoiceOutputMode { Auto, CloudPreferred, OfflinePreferred, OfflineOnly }
 
 public sealed class SettingsStore
 {

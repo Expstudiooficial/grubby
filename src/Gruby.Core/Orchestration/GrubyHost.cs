@@ -183,9 +183,11 @@ public sealed class GrubyHost : IAsyncDisposable
                     Backend = new GeminiCascadeBackend(Rest, () => Settings.Current.SpeechModel),
                     Ladder = BrainLadder,
                     Thinking = () => Settings.Current.BrainThinking,
-                    CloudVoice = () => Settings.Current.CloudVoice,
+                    VoiceMode = () => Settings.Current.EffectiveVoiceOutput,
+                    Language = () => Settings.Current.LanguageCode,
                     LocalVoices = LocalVoices(platform),
                     Notice = text => Brain?.Notify(text, NoticeKind.Info),
+                    Report = (kind, text) => Diagnostics[kind] = $"{DateTime.Now:HH:mm:ss} {text}",
                 });
             }
             ActiveBrainModel = ResolvedLiveModel ?? st.LiveModel;
@@ -424,14 +426,17 @@ public sealed class GrubyHost : IAsyncDisposable
     }
 
     /// <summary>Offline voices, best first: the bundled neural voice (if installed), then the Windows voice.</summary>
-    private static IReadOnlyList<Func<string, CancellationToken, Task<byte[]?>>> LocalVoices(PlatformServices platform)
+    private static IReadOnlyList<LocalVoice> LocalVoices(PlatformServices platform)
     {
-        var list = new List<Func<string, CancellationToken, Task<byte[]?>>>();
-        if (platform.NeuralVoice is { } neural) list.Add((text, ct) => neural.SpeakAsync(text, ct));
+        var list = new List<LocalVoice>();
+        if (platform.NeuralVoice is { } neural) list.Add(new LocalVoice("offline neural voice", (text, ct) => neural.SpeakAsync(text, ct)));
         if (platform.SingingVoice is { } win)
-            list.Add((text, ct) => Task.Run(() => win.Render(text) is { Length: > 0 } f ? Gruby.Core.Audio.Pcm.FloatToPcm16(f) : null, ct));
+            list.Add(new LocalVoice("Windows voice", (text, ct) => Task.Run(() => win.Render(text) is { Length: > 0 } f ? Gruby.Core.Audio.Pcm.FloatToPcm16(f) : null, ct)));
         return list;
     }
+
+    /// <summary>Latest diagnostics by kind ("turn": how the last turn ended; "voice": why the voice last changed).</summary>
+    public System.Collections.Concurrent.ConcurrentDictionary<string, string> Diagnostics { get; } = new();
 
     public async ValueTask DisposeAsync()
     {

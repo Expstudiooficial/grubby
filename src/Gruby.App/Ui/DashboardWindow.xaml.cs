@@ -564,9 +564,16 @@ public partial class DashboardWindow : Window
                 "steps down to the next one in the list, and Gemini Live is the last resort. Same key, no extra cost.");
         Combo(p, "Engine", new[] { "Cascade", "Live" }, e.Brain.ToString(), v => e.Brain = v == "Live" ? Gruby.Core.Config.BrainMode.Live : Gruby.Core.Config.BrainMode.Cascade);
         Text(p, "Brain models, best first (comma separated)", string.Join(", ", e.BrainModels), v => e.BrainModels = v.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToList());
-        Combo(p, "Thinking (low = fastest replies)", new[] { "low", "medium", "high" }, e.BrainThinking, v => e.BrainThinking = v);
+        var thinking = new[] { ("Auto (fast, thinks harder when a step fails)", "auto"), ("Fast", "low"), ("Balanced", "medium"), ("Deep", "high"), ("Deepest (Hydrogen)", "xhigh") };
+        Combo(p, "Thinking", thinking.Select(t => t.Item1).ToArray(), thinking.FirstOrDefault(t => t.Item2 == e.BrainThinking).Item1 ?? thinking[0].Item1,
+            v => e.BrainThinking = thinking.FirstOrDefault(t => t.Item1 == v).Item2 ?? "auto");
         Hint(p, _host.ActiveBrainModel is { } active ? $"Right now Gruby thinks with: {active}" : "The brain starts when you talk to Gruby.");
-        Check(p, "Speak with the Gemini voice (off = always the offline voice, no voice quota used)", e.CloudVoice, v => e.CloudVoice = v);
+        var voices = new[] { ("Auto (Gemini voice, offline when it fails)", Gruby.Core.Config.VoiceOutputMode.Auto), ("Gemini voice first, always", Gruby.Core.Config.VoiceOutputMode.CloudPreferred),
+                             ("Offline voice first", Gruby.Core.Config.VoiceOutputMode.OfflinePreferred), ("Offline voice only (no voice quota)", Gruby.Core.Config.VoiceOutputMode.OfflineOnly) };
+        Combo(p, "Voice", voices.Select(x => x.Item1).ToArray(), voices.First(x => x.Item2 == e.EffectiveVoiceOutput).Item1,
+            v => { e.VoiceOutput = voices.First(x => x.Item1 == v).Item2; e.CloudVoice = e.VoiceOutput != Gruby.Core.Config.VoiceOutputMode.OfflineOnly; });
+        foreach (var (kind, label) in new[] { ("turn", "Last turn"), ("voice", "Last voice switch") })
+            if (_host.Diagnostics.TryGetValue(kind, out var d)) Hint(p, $"{label}: {d}");
         Check(p, "Download the offline neural voice in the background (about 130 MB, once)", e.NeuralVoiceAutoInstall, v => e.NeuralVoiceAutoInstall = v);
         Combo(p, "Offline voice", NeuralVoices.Select(x => x.name).ToArray(), NeuralVoices.FirstOrDefault(x => x.id == e.NeuralVoiceSpeaker).name ?? "Puck (male, US)",
             v => e.NeuralVoiceSpeaker = NeuralVoices.FirstOrDefault(x => x.name == v).id);

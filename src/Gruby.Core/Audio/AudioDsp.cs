@@ -16,6 +16,37 @@ public static class Pcm
         return (float)Math.Sqrt(sum / n);
     }
 
+    /// <summary>
+    /// Synthesized speech, made safe to join: removes DC offset/very-low drift (one-pole DC blocker, ~20 Hz at 24 kHz),
+    /// fades the first/last 6 ms (no click at chunk edges), and scales down only if a peak would clip. In place.
+    /// </summary>
+    public static void CleanSpeech(float[] s, int rate)
+    {
+        if (s.Length == 0) return;
+        // start from the opening mean so the filter doesn't ring on a DC step at sample 0
+        int warm = Math.Min(s.Length, rate / 20);
+        double mean = 0;
+        for (int i = 0; i < warm; i++) mean += s[i];
+        mean /= warm;
+        double r = 1 - 2 * Math.PI * 20.0 / rate, prevX = mean, prevY = 0;
+        for (int i = 0; i < s.Length; i++)
+        {
+            double x = s[i], y = x - prevX + r * prevY;
+            prevX = x; prevY = y;
+            s[i] = (float)y;
+        }
+        int fade = Math.Min(s.Length / 2, rate * 6 / 1000);
+        for (int i = 0; i < fade; i++)
+        {
+            float g = (float)i / fade;
+            s[i] *= g;
+            s[s.Length - 1 - i] *= g;
+        }
+        float peak = 0;
+        foreach (var v in s) peak = Math.Max(peak, Math.Abs(v));
+        if (peak > 0.98f) { float k = 0.98f / peak; for (int i = 0; i < s.Length; i++) s[i] *= k; }
+    }
+
     public static byte[] FloatToPcm16(ReadOnlySpan<float> samples)
     {
         var bytes = new byte[samples.Length * 2];

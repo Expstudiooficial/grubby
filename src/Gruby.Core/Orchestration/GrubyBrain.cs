@@ -402,7 +402,9 @@ public sealed class GrubyBrain : IAsyncDisposable
             }
 
             // Watchdog: never sit in "thinking" when nothing is actually happening (e.g. a noise was taken for speech).
-            if (State == BrainState.Thinking && _pendingCalls.IsEmpty && !playing && DateTimeOffset.Now - _stateSince > TimeSpan.FromSeconds(12))
+            // Live answers in ~1-2 s; a thinking brain model can take longer, and the cascade ends every turn itself (deadlines).
+            var thinkLimit = _liveModel().Contains("live", StringComparison.OrdinalIgnoreCase) ? TimeSpan.FromSeconds(12) : TimeSpan.FromSeconds(100);
+            if (State == BrainState.Thinking && _pendingCalls.IsEmpty && !playing && DateTimeOffset.Now - _stateSince > thinkLimit)
             {
                 Log.Info("brain", "Thinking watchdog: no reply, back to listening");
                 _awaitingResponse = false;

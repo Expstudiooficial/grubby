@@ -55,12 +55,25 @@ public sealed class SherpaNeuralVoice : INeuralVoice, IDisposable
     public bool Installed(VoicePack p) => File.Exists(Path.Combine(_dir, p.Name, p.ModelFile)) && File.Exists(Path.Combine(_dir, p.Name, "tokens.txt"));
 
     /// <summary>Text that should be read by the Slovak voice (Slovak/Czech letters in it).</summary>
-    internal static bool LooksSlovak(string text) => Regex.IsMatch(text, "[ľĺŕšťžýňôäčďěřůŠŤŽČĽŇ]") ||
-        Regex.IsMatch(text, @"\b(som|nie|áno|ako|ďakujem|prosím|teraz|môžem|hneď|ideme|jasné)\b", RegexOptions.IgnoreCase);
+    internal static bool LooksSlovak(string text) => Gruby.Core.Persona.Lang.LooksSlovak(text);
+
+    private VoicePack? _lastPack;
+    private DateTime _lastPackAt;
+
+    /// <summary>Slovak text → Piper sk_SK, else Kokoro. A short bit with no clue either way ("OK!", "Spotify.") keeps the
+    /// voice of the sentence before it, so one answer never jumps between two voices.</summary>
+    internal VoicePack PackFor(string text)
+    {
+        if (LooksSlovak(text)) return VoicePack.Slovak;
+        bool shortAndNeutral = text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 3;
+        if (shortAndNeutral && _lastPack is { } last && DateTime.UtcNow - _lastPackAt < TimeSpan.FromSeconds(30)) return last;
+        return VoicePack.Kokoro;
+    }
 
     public async Task<byte[]?> SpeakAsync(string text, CancellationToken ct)
     {
-        var pack = LooksSlovak(text) ? VoicePack.Slovak : VoicePack.Kokoro;
+        var pack = PackFor(text);
+        _lastPack = pack; _lastPackAt = DateTime.UtcNow;
         if (!Installed(pack))
         {
             if (_autoInstall()) _ = InstallAsync(pack, CancellationToken.None); // in the background; another voice speaks meanwhile
@@ -81,6 +94,8 @@ public sealed class SherpaNeuralVoice : INeuralVoice, IDisposable
                 var samples = audio.Samples;
                 if (samples is null || samples.Length == 0) return null;
                 if (audio.SampleRate != 24000) samples = Resample(samples, audio.SampleRate, 24000);
+                // Kokoro int8 output carries a drifting DC offset (measured ~4% of full scale): it pops where chunks join
+                Gruby.Core.Audio.Pcm.CleanSpeech(samples, 24000);
                 return Gruby.Core.Audio.Pcm.FloatToPcm16(samples);
             }
             finally { audio.Dispose(); }

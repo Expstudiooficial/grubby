@@ -1576,7 +1576,9 @@ public class HydrogenCascadeTests
         var (t, got) = await Start(b, Ladder());
         await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.Text("hello").ToJsonString(), default);
         await ReadUntil(t, m => m.Contains("turnComplete"), got);
-        Assert.Contains(got, m => m.Contains("outputTranscription") && m.Contains("Sorry"));
+        Assert.Contains(got, m => m.Contains("outputTranscription") && m.Contains("reach Gemini"));
+        Assert.Equal(2, b.Calls.Count); // the network, not the model: one retry on the same model, no ladder walk
+        Assert.All(b.Calls, c => Assert.Equal("gemini-4-hydrogen", c.model));
         Assert.Contains(got, m => m.Contains("turnComplete"));
         Assert.True(b.Spoken > 0); // actually spoken, not just shown
         await t.DisposeAsync();
@@ -1588,8 +1590,10 @@ public class HydrogenCascadeTests
         var b = new FakeBackend { Fail = _ => new TaskCanceledException("HttpClient timeout") };
         var (t, got) = await Start(b, Ladder());
         await t.SendAsync(Gruby.Core.Gemini.Live.LiveMessages.Text("hello").ToJsonString(), default);
-        await ReadUntil(t, m => m.Contains("turnComplete"), got);
-        Assert.Contains(got, m => m.Contains("Sorry"));
+        await ReadUntil(t, m => false, got); // every model times out → said out loud, then hand-off to Gemini Live
+        Assert.Contains(got, m => m.Contains("outputTranscription") && m.Contains("Gemini Live"));
+        Assert.Equal(new[] { "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite" }, b.Calls.Select(c => c.model));
+        Assert.Equal(Gruby.Core.Gemini.Cascade.CascadeTransport.HandOffReason, t.CloseReason);
         await t.DisposeAsync();
     }
 
