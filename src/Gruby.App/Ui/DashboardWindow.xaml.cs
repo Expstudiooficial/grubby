@@ -211,13 +211,13 @@ public partial class DashboardWindow : Window
             ? "One ongoing conversation: every “Hey Gruby” continues right here."
             : "A new chat starts each time you wake Gruby (change in Settings → Conversation).";
         ChatSummary.Text = string.IsNullOrWhiteSpace(chat?.Summary) ? "(nothing summarized yet)" : chat!.Summary;
-        var userBg = (Brush)FindResource("AccentGradient");
+        var userBg = (Brush)FindResource("AccentSoft");
         var grubyBg = (Brush)FindResource("Card");
         var line = (Brush)FindResource("Line");
         var fg = (Brush)FindResource("Fg");
         var lines = _host.Memory.LastLines(id, 400);
         var items = lines.Select(l => (l.Time, l.Role == "user"
-            ? new ChatBubble($"You · {l.Time.LocalDateTime:ddd d MMM HH:mm}", l.Text, userBg, Brushes.Transparent, Brushes.White, HorizontalAlignment.Right, Visibility.Collapsed)
+            ? new ChatBubble($"You · {l.Time.LocalDateTime:ddd d MMM HH:mm}", l.Text, userBg, Brushes.Transparent, fg, HorizontalAlignment.Right, Visibility.Collapsed)
             : new ChatBubble($"Gruby · {l.Time.LocalDateTime:ddd d MMM HH:mm}", l.Text, grubyBg, line, fg, HorizontalAlignment.Left, Visibility.Visible))).ToList();
         // Subagents live in the chat they were started from: one card each, updated as they work.
         var since = lines.Count > 0 ? lines[0].Time : DateTimeOffset.MinValue;

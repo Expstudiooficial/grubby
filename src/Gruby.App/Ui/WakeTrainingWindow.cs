@@ -51,11 +51,11 @@ public sealed class WakeTrainingWindow : Window
         Background = (Brush)Application.Current.FindResource("Bg");
         Foreground = (Brush)Application.Current.FindResource("Fg");
 
-        var accent = (Color)ColorConverter.ConvertFromString("#7C5CFF");
+        var accent = (Color)ColorConverter.ConvertFromString("#7C9EEB");
         _orb.Fill = new RadialGradientBrush(Color.FromRgb(0xB3, 0xA2, 0xFF), accent) { GradientOrigin = new Point(0.35, 0.3) };
         _orb.RenderTransformOrigin = new Point(0.5, 0.5);
         _orb.RenderTransform = _orbScale;
-        _orb.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = accent, BlurRadius = 40, ShadowDepth = 0, Opacity = 0.8 };
+        _orb.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = accent, BlurRadius = 28, ShadowDepth = 0, Opacity = 0.35 };
         _ring.Stroke = new SolidColorBrush(Color.FromArgb(0x60, 0xFF, 0xFF, 0xFF));
 
         var orbHost = new Grid { Width = 180, Height = 180, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 18, 0, 0) };
@@ -138,7 +138,7 @@ public sealed class WakeTrainingWindow : Window
         _phase = Phase.Waiting;
         _title.Text = $"Say “Hey Gruby”  ({_samples.Count + 1}/{SamplesNeeded})";
         _status.Text = _samples.Count == 0 ? "Go ahead, normal voice." : "Again! Same way you'd normally say it.";
-        SetOrbColor("#2BD98A");
+        SetOrbColor("#4CAF6E");
     }
 
     // Audio thread.
@@ -161,7 +161,7 @@ public sealed class WakeTrainingWindow : Window
                 {
                     _current.AddRange(_preRoll); _preRoll.Clear();
                     _phase = Phase.Recording;
-                    Dispatcher.BeginInvoke(() => SetOrbColor("#FF5C8A"));
+                    Dispatcher.BeginInvoke(() => SetOrbColor("#E5534B"));
                 }
                 break;
             case Phase.Recording:
@@ -213,7 +213,7 @@ public sealed class WakeTrainingWindow : Window
         _phase = Phase.Testing;
         _title.Text = "Test: say “Hey Gruby”";
         _primary.Content = "Stop test";
-        SetOrbColor("#7C5CFF");
+        SetOrbColor("#7C9EEB");
     }
 
     private void OnScore(double score) => Dispatcher.BeginInvoke(() =>
@@ -226,11 +226,11 @@ public sealed class WakeTrainingWindow : Window
     {
         if (_phase != Phase.Testing) return;
         _status.Text = $"✓ Heard you! (confidence {conf:0.00}). Try from across the room or with music on. Raise sensitivity in Settings if it misses.";
-        SetOrbColor("#2BD98A");
+        SetOrbColor("#4CAF6E");
         var a = new DoubleAnimation(1.0, 1.35, TimeSpan.FromMilliseconds(160)) { AutoReverse = true };
         _orbScale.BeginAnimation(ScaleTransform.ScaleXProperty, a);
         _orbScale.BeginAnimation(ScaleTransform.ScaleYProperty, a);
-        Task.Delay(1200).ContinueWith(_ => Dispatcher.BeginInvoke(() => { if (_phase == Phase.Testing) SetOrbColor("#7C5CFF"); }));
+        Task.Delay(1200).ContinueWith(_ => Dispatcher.BeginInvoke(() => { if (_phase == Phase.Testing) SetOrbColor("#7C9EEB"); }));
     });
 
     private void Pulse(double rms)

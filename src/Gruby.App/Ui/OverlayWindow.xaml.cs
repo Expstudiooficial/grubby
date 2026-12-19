@@ -373,12 +373,12 @@ public partial class OverlayWindow : Window
 
     private static Color StateColor(BrainState s) => s switch
     {
-        BrainState.Dormant => Color.FromRgb(0x7A, 0x70, 0xA8),
-        BrainState.Connecting => Color.FromRgb(0xF5, 0xB8, 0x4B),
-        BrainState.Listening => Color.FromRgb(0x38, 0xBD, 0xF8),
-        BrainState.Thinking => Color.FromRgb(0xA7, 0x8B, 0xFA),
-        BrainState.Speaking => Color.FromRgb(0x3F, 0xD2, 0x9B),
-        _ => Color.FromRgb(0xF0, 0x6A, 0x6A),
+        BrainState.Dormant => Color.FromRgb(0x8B, 0x8F, 0x97),
+        BrainState.Connecting => Color.FromRgb(0xD9, 0xA4, 0x41),
+        BrainState.Listening => Color.FromRgb(0x6F, 0xA8, 0xDC),
+        BrainState.Thinking => Color.FromRgb(0xA9, 0x9C, 0xD6),
+        BrainState.Speaking => Color.FromRgb(0x4C, 0xAF, 0x6E),
+        _ => Color.FromRgb(0xE5, 0x53, 0x4B),
     };
 
     private void OnRender(object? sender, EventArgs e)

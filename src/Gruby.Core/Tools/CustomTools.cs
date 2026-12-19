@@ -74,7 +74,9 @@ public sealed class CustomToolStore
     {
         Directory.CreateDirectory(Folder);
         var path = Path.Combine(Folder, t.Name + ".json");
-        File.WriteAllText(path, JsonSerializer.Serialize(t, Json));
+        var tmp = path + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp"; // never leave a half-written tool behind
+        File.WriteAllText(tmp, JsonSerializer.Serialize(t, Json));
+        File.Move(tmp, path, true);
         return path;
     }
 

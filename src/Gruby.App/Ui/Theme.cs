@@ -24,14 +24,21 @@ public static class Theme
         void Set(string key, string hex) => r[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
         if (dark)
         {
-            Set("Bg", "#0E0B16"); Set("Panel", "#17121F"); Set("PanelAlt", "#221B2E"); Set("Card", "#1B1526"); Set("Fg", "#F4F0FF");
-            Set("Muted", "#9C93B5"); Set("Accent", "#8B6CFF"); Set("AccentSoft", "#2E2350"); Set("Line", "#2C2440");
+            Set("Bg", "#0F1012"); Set("Panel", "#141518"); Set("PanelAlt", "#1C1D21"); Set("Card", "#17181B"); Set("Fg", "#ECECEE");
+            Set("Muted", "#8B8F97"); Set("Accent", "#7C9EEB"); Set("Accent2", "#7C9EEB"); Set("AccentFg", "#0F1012");
+            Set("AccentSoft", "#1D2330"); Set("Line", "#25272B"); Set("LineStrong", "#383B41");
+            Set("Primary", "#ECECEE"); Set("PrimaryFg", "#111214");
+            Set("Danger", "#E5534B"); Set("Ok", "#4CAF6E"); Set("Warn", "#D9A441");
         }
         else
         {
-            Set("Bg", "#F5F2FC"); Set("Panel", "#FFFFFF"); Set("PanelAlt", "#EEE9F8"); Set("Card", "#FFFFFF"); Set("Fg", "#1B1530");
-            Set("Muted", "#655C7E"); Set("Accent", "#6E54F0"); Set("AccentSoft", "#E6DEFF"); Set("Line", "#DDD5EE");
+            Set("Bg", "#F6F6F7"); Set("Panel", "#FBFBFC"); Set("PanelAlt", "#EEEEF0"); Set("Card", "#FFFFFF"); Set("Fg", "#18191B");
+            Set("Muted", "#6B6F76"); Set("Accent", "#3D6FD9"); Set("Accent2", "#3D6FD9"); Set("AccentFg", "#FFFFFF");
+            Set("AccentSoft", "#E6EDFB"); Set("Line", "#E2E3E6"); Set("LineStrong", "#C9CBD0");
+            Set("Primary", "#18191B"); Set("PrimaryFg", "#FFFFFF");
+            Set("Danger", "#CF3B33"); Set("Ok", "#2F8F52"); Set("Warn", "#B7811E");
         }
+        r["AccentGradient"] = r["Accent"];
     }
 
     public static bool SystemPrefersDark()

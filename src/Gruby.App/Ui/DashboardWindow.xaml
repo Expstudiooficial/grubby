@@ -11,8 +11,6 @@
   <Grid x:Name="Root">
     <!-- ambient background -->
     <Rectangle Fill="{DynamicResource Bg}"/>
-    <Rectangle Fill="{StaticResource AmbientGlow}" IsHitTestVisible="False"/>
-    <Rectangle Fill="{StaticResource AmbientGlow2}" IsHitTestVisible="False"/>
 
     <Grid>
       <Grid.ColumnDefinitions>
@@ -21,13 +19,12 @@
       </Grid.ColumnDefinitions>
 
       <!-- ============================ SIDEBAR ============================ -->
-      <Border Background="#66110D1A" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
+      <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
         <DockPanel Margin="16,18,16,18">
           <!-- brand -->
           <DockPanel DockPanel.Dock="Top" Margin="4,0,0,18">
             <Border Width="40" Height="40" CornerRadius="12" Margin="0,0,12,0">
               <Border.Background><ImageBrush ImageSource="pack://application:,,,/Assets/gruby.png"/></Border.Background>
-              <Border.Effect><DropShadowEffect Color="#8B6CFF" BlurRadius="18" ShadowDepth="0" Opacity="0.7"/></Border.Effect>
             </Border>
             <StackPanel VerticalAlignment="Center">
               <TextBlock Text="Gruby" FontFamily="{StaticResource DisplayFont}" FontSize="20" FontWeight="Bold"/>
@@ -260,15 +257,15 @@
                       </Border>
                       <DataTemplate.Triggers>
                         <DataTrigger Binding="{Binding Status}" Value="Completed">
-                          <Setter TargetName="chip" Property="Background" Value="#2238E0A0"/>
+                          <Setter TargetName="chip" Property="Background" Value="#224CAF6E"/>
                           <Setter TargetName="chipText" Property="Foreground" Value="{DynamicResource Ok}"/>
                         </DataTrigger>
                         <DataTrigger Binding="{Binding Status}" Value="Failed">
-                          <Setter TargetName="chip" Property="Background" Value="#22FF5C7A"/>
+                          <Setter TargetName="chip" Property="Background" Value="#22E5534B"/>
                           <Setter TargetName="chipText" Property="Foreground" Value="{DynamicResource Danger}"/>
                         </DataTrigger>
                         <DataTrigger Binding="{Binding Status}" Value="WaitingForUser">
-                          <Setter TargetName="chip" Property="Background" Value="#22FFC25C"/>
+                          <Setter TargetName="chip" Property="Background" Value="#22D9A441"/>
                           <Setter TargetName="chipText" Property="Foreground" Value="{DynamicResource Warn}"/>
                         </DataTrigger>
                       </DataTemplate.Triggers>
@@ -348,7 +345,7 @@
               </ScrollViewer>
               <Border VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,28,20" Background="{DynamicResource Card}"
                       BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="16" Padding="12,8">
-                <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="4" Opacity="0.45"/></Border.Effect>
+                <Border.Effect><DropShadowEffect BlurRadius="20" ShadowDepth="3" Opacity="0.35"/></Border.Effect>
                 <StackPanel Orientation="Horizontal">
                   <TextBlock x:Name="SettingsStatus" VerticalAlignment="Center" Margin="4,0,12,0" Foreground="{DynamicResource Muted}"/>
                   <Button Style="{StaticResource GhostButton}" Content="Revert" Click="SettingsRevert_Click"/>

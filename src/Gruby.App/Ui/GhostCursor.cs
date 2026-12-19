@@ -91,11 +91,12 @@ internal sealed class GhostCursorWindow : Window
         Width = 240; Height = 90;
         Left = -10000; Top = -10000;
 
-        var purple = Color.FromRgb(0x8B, 0x6C, 0xFF);
-        var pink = Color.FromRgb(0xFF, 0x5C, 0xC8);
+        var purple = Color.FromRgb(0x7C, 0x9E, 0xEB); // quiet blue halo / ring
+        var pink = Color.FromRgb(0x7C, 0x9E, 0xEB);
+        var graphite = Color.FromRgb(0x1C, 0x1D, 0x21);
         var canvas = new Canvas { IsHitTestVisible = false };
 
-        _halo.Fill = new RadialGradientBrush(Color.FromArgb(0xC0, purple.R, purple.G, purple.B), Color.FromArgb(0, purple.R, purple.G, purple.B));
+        _halo.Fill = new RadialGradientBrush(Color.FromArgb(0x70, purple.R, purple.G, purple.B), Color.FromArgb(0, purple.R, purple.G, purple.B));
         Canvas.SetLeft(_halo, TipX - 17); Canvas.SetTop(_halo, TipY - 17);
         canvas.Children.Add(_halo);
 
@@ -105,13 +106,13 @@ internal sealed class GhostCursorWindow : Window
         _ripple.RenderTransform = new ScaleTransform(1, 1);
         canvas.Children.Add(_ripple);
 
-        // Classic arrow silhouette, tip at (0,0), drawn with a purple→pink gradient and a white rim.
+        // Classic arrow silhouette, tip at (0,0): graphite fill with a white rim, like a real cursor.
         var arrow = new System.Windows.Shapes.Path
         {
             Data = Geometry.Parse("M0,0 L0,19 L4.8,14.6 L8.2,22.2 L11.4,20.8 L8.1,13.4 L14.5,13.4 Z"),
-            Fill = new LinearGradientBrush(purple, pink, new Point(0, 0), new Point(1, 1)),
+            Fill = new SolidColorBrush(graphite),
             Stroke = Brushes.White, StrokeThickness = 1.4, StrokeLineJoin = PenLineJoin.Round,
-            Effect = new DropShadowEffect { Color = purple, BlurRadius = 14, ShadowDepth = 0, Opacity = 0.95 },
+            Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 6, ShadowDepth = 1.5, Opacity = 0.5 },
             RenderTransform = _tilt,
         };
         Canvas.SetLeft(arrow, TipX); Canvas.SetTop(arrow, TipY);
@@ -120,7 +121,7 @@ internal sealed class GhostCursorWindow : Window
         _pill = new Border
         {
             CornerRadius = new CornerRadius(9),
-            Background = new LinearGradientBrush(Color.FromArgb(0xE6, purple.R, purple.G, purple.B), Color.FromArgb(0xE6, pink.R, pink.G, pink.B), 0),
+            Background = new SolidColorBrush(Color.FromArgb(0xF0, graphite.R, graphite.G, graphite.B)),
             Child = _caption,
             Opacity = 0,
         };

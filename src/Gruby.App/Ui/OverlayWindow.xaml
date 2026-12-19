@@ -15,7 +15,7 @@
           ToolTip="Click to talk to Gruby · drag to move"
           AutomationProperties.Name="Gruby. Click to talk."
           MouseLeftButtonDown="Orb_MouseLeftButtonDown">
-      <Ellipse x:Name="Glow" Width="84" Height="84" Opacity="0.35">
+      <Ellipse x:Name="Glow" Width="84" Height="84" Opacity="0.18">
         <Ellipse.Fill>
           <RadialGradientBrush>
             <GradientStop x:Name="GlowStop" Color="#8B7CFF" Offset="0.45"/>
@@ -36,8 +36,8 @@
       <Canvas x:Name="Orbit" Width="84" Height="84" Opacity="0" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
         <Canvas.RenderTransform><RotateTransform x:Name="OrbitSpin"/></Canvas.RenderTransform>
         <Ellipse Canvas.Left="39" Canvas.Top="0" Width="7" Height="7" Fill="White" Opacity="0.95"/>
-        <Ellipse Canvas.Left="72" Canvas.Top="55" Width="5" Height="5" Fill="#FF7AD9" Opacity="0.9"/>
-        <Ellipse Canvas.Left="6" Canvas.Top="58" Width="4" Height="4" Fill="#7AE1FF" Opacity="0.9"/>
+        <Ellipse Canvas.Left="72" Canvas.Top="55" Width="5" Height="5" Fill="White" Opacity="0.55"/>
+        <Ellipse Canvas.Left="6" Canvas.Top="58" Width="4" Height="4" Fill="White" Opacity="0.35"/>
       </Canvas>
       <Grid x:Name="Body" Width="62" Height="62" RenderTransformOrigin="0.5,0.5">
         <Grid.RenderTransform>
@@ -78,7 +78,7 @@
               HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,6,0" Visibility="Collapsed"
               ToolTip="Microphone is live: audio is being sent to Gemini"/>
       <!-- screen-video badge: Gruby is watching the screen -->
-      <Border x:Name="EyeBadge" Width="20" Height="20" CornerRadius="10" Background="#2A2539" BorderBrush="#FF7AD9" BorderThickness="1.5"
+      <Border x:Name="EyeBadge" Width="20" Height="20" CornerRadius="10" Background="#2A2539" BorderBrush="#7C9EEB" BorderThickness="1.5"
               HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="4,0,0,4" Visibility="Collapsed"
               ToolTip="Screen video is on: Gruby sees changed frames of your screen while he listens">
         <TextBlock Text="&#xE7B3;" FontFamily="{StaticResource IconFont}" FontSize="10" Foreground="White"
@@ -94,15 +94,9 @@
     <!-- The card: status, live transcript, tasks, controls. -->
     <Border x:Name="Card" Grid.Column="1" Margin="8,0,0,0" Width="350" CornerRadius="20" Padding="14,12"
             Background="{DynamicResource Bg}" BorderThickness="1" Opacity="0.98">
-      <Border.BorderBrush>
-        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-          <GradientStop Color="#998B6CFF" Offset="0"/>
-          <GradientStop Color="#33FF5CC8" Offset="0.45"/>
-          <GradientStop Color="#222C2440" Offset="1"/>
-        </LinearGradientBrush>
-      </Border.BorderBrush>
+      <Border.BorderBrush><SolidColorBrush Color="#2E3035"/></Border.BorderBrush>
       <Border.Effect>
-        <DropShadowEffect Color="#8B6CFF" BlurRadius="28" ShadowDepth="0" Opacity="0.28"/>
+        <DropShadowEffect Color="Black" BlurRadius="24" ShadowDepth="4" Direction="270" Opacity="0.35"/>
       </Border.Effect>
       <StackPanel>
         <DockPanel>

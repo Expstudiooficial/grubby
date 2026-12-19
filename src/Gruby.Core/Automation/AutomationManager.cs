@@ -370,17 +370,26 @@ public sealed class AutomationManager : IDisposable
         catch (Exception ex) { Log.Warn("automation", "Couldn't read automations: " + ex.Message); }
     }
 
+    private readonly object _saveLock = new();
+
     private void Save()
     {
         if (_file is null) return;
         try
         {
-            string json;
-            lock (_lock) json = JsonSerializer.Serialize(_items, Json);
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_file)!);
-            var tmp = _file + ".tmp";
-            File.WriteAllText(tmp, json);
-            File.Move(tmp, _file, true);
+            lock (_saveLock) // the timer thread and the UI can save at once: one writer at a time, newest snapshot wins
+            {
+                string json;
+                lock (_lock) json = JsonSerializer.Serialize(_items, Json);
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_file)!);
+                var tmp = _file + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+                File.WriteAllText(tmp, json);
+                for (int attempt = 1; ; attempt++)
+                {
+                    try { File.Move(tmp, _file, true); break; }
+                    catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException) { Thread.Sleep(60 * attempt); }
+                }
+            }
         }
         catch (Exception ex) { Log.Warn("automation", "Couldn't save automations: " + ex.Message); }
     }
